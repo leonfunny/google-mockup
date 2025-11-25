@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
 */
-import { GoogleGenAI, Modality } from "@google/genai";
+import { generateContentViaProxy } from "./geminiProxyService";
 import { Asset, PlacedLayer } from "../types";
 
 /**
@@ -21,8 +21,6 @@ export const generateMockup = async (
   instruction: string
 ): Promise<string> => {
   try {
-    // Create instance here to get latest key
-    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
     const model = 'gemini-3-pro-image-preview';
 
     // 1. Add Product Base
@@ -66,11 +64,11 @@ export const generateMockup = async (
 
     parts.push({ text: finalPrompt });
 
-    const response = await ai.models.generateContent({
+    const response = await generateContentViaProxy({
       model,
       contents: { parts },
       config: {
-        responseModalities: [Modality.IMAGE],
+        responseModalities: ['IMAGE'],
       },
     });
 
@@ -95,20 +93,19 @@ export const generateMockup = async (
  */
 export const generateAsset = async (prompt: string, type: 'logo' | 'product'): Promise<string> => {
    try {
-    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
     const model = 'gemini-3-pro-image-preview';
-    
-    const enhancedPrompt = type === 'logo' 
+
+    const enhancedPrompt = type === 'logo'
         ? `A high-quality, professional vector-style logo design of a ${prompt}. Isolated on a pure white background. Minimalist and clean, single distinct logo.`
         : `Professional studio product photography of a single ${prompt}. Ghost mannequin style or flat lay. Front view, isolated on neutral background. High resolution, photorealistic. Single object only, no stacks, no duplicates.`;
 
-    const response = await ai.models.generateContent({
+    const response = await generateContentViaProxy({
         model,
         contents: {
             parts: [{ text: enhancedPrompt }]
         },
         config: {
-            responseModalities: [Modality.IMAGE],
+            responseModalities: ['IMAGE'],
         }
     });
 
@@ -136,9 +133,8 @@ export const generateRealtimeComposite = async (
     prompt: string = "Make this look like a real photo"
   ): Promise<string> => {
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
       const model = 'gemini-3-pro-image-preview';
-  
+
       const parts = [
         {
           inlineData: {
@@ -147,19 +143,19 @@ export const generateRealtimeComposite = async (
           },
         },
         {
-          text: `Input is a rough AR composite. Task: ${prompt}. 
-          Render the overlaid object naturally into the scene. 
-          Match the lighting, shadows, reflections, and perspective of the background. 
+          text: `Input is a rough AR composite. Task: ${prompt}.
+          Render the overlaid object naturally into the scene.
+          Match the lighting, shadows, reflections, and perspective of the background.
           Keep the background largely as is, but blend the object seamlessly.
           Output ONLY the resulting image.`,
         },
       ];
-  
-      const response = await ai.models.generateContent({
+
+      const response = await generateContentViaProxy({
         model,
         contents: { parts },
         config: {
-          responseModalities: [Modality.IMAGE],
+          responseModalities: ['IMAGE'],
         },
       });
   

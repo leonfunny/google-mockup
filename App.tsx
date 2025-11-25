@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
 */
 import React, { useState, useEffect, useRef } from 'react';
-import { Layout, Box, Image as ImageIcon, Wand2, Layers, Plus, Trash2, Download, History, Sparkles, Shirt, Move, Maximize, RotateCcw, Zap, Cpu, ArrowRight, Globe, Scan, Camera, Aperture, Repeat, SprayCan, Triangle, Package, Menu, X, Check, MousePointer2 } from 'lucide-react';
+import { Layout, Box, Image as ImageIcon, Wand2, Layers, Plus, Trash2, Download, History, Sparkles, Shirt, Move, Maximize, RotateCcw, Zap, Cpu, ArrowRight, Globe, Scan, Camera, Aperture, Repeat, SprayCan, Triangle, Package, Menu, X, Check, MousePointer2, Upload, Loader2 } from 'lucide-react';
 import { Button } from './components/Button';
 import { FileUploader } from './components/FileUploader';
 import { generateMockup, generateAsset, generateRealtimeComposite } from './services/geminiService';
-import { Asset, GeneratedMockup, AppView, LoadingState, PlacedLayer } from './types';
+import { enhanceImageBatch, enhanceImageBatchParallelChunked } from './services/retouchService';
+import { createPictureModelComplete, createPictureModelCompleteParallel, generateModelPicture, createAllegroImagesParallel, createAllegroCompositeImage, generateBannerIdeas, generateBannerImages, type BannerIdea } from './services/modelPictureService';
+import { Asset, GeneratedMockup, AppView, LoadingState, PlacedLayer, ProcessedResult, PicturePrompt, ModelPictureResult, ModelPictureJob } from './types';
 import { useApiKey } from './hooks/useApiKey';
 import ApiKeyDialog from './components/ApiKeyDialog';
 
@@ -151,7 +153,7 @@ const IntroSequence = ({ onComplete }: { onComplete: () => void }) => {
              
              {/* Text Reveal */}
              <div className="text-center animate-[popIn_0.8s_cubic-bezier(0.17,0.67,0.83,0.67)_0.5s_forwards] opacity-0">
-                <h1 className="text-5xl font-black text-white tracking-tighter mb-2">SKU FOUNDRY</h1>
+                <h1 className="text-5xl font-black text-white tracking-tighter mb-2">ZIRA IMAGE</h1>
                 <p className="text-sm text-indigo-400 font-mono tracking-[0.3em] uppercase">AI Product Visualization</p>
              </div>
           </div>
@@ -390,6 +392,68 @@ export default function App() {
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState<LoadingState>({ isGenerating: false, message: '' });
 
+  // Retouch Tab State
+  const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
+  const [selectedMode, setSelectedMode] = useState<'general' | 'shoe' | 'clothing' | 'packshot' | 'quick-model' | 'dynamic-model-studio' | 'allegro' | 'banner' | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [processedResults, setProcessedResults] = useState<ProcessedResult[]>([]);
+  const [zoomedImage, setZoomedImage] = useState<{ url: string; type: 'before' | 'after'; result: ProcessedResult } | null>(null);
+  const [zoomedModelPicture, setZoomedModelPicture] = useState<{ result: ModelPictureResult; index: number } | null>(null);
+
+  // Banner State
+  const [bannerTheme, setBannerTheme] = useState<string>('');
+  const [bannerSizes, setBannerSizes] = useState<{size2000x1000: boolean; size768x960: boolean}>({
+    size2000x1000: true,
+    size768x960: false
+  });
+  const [bannerIdeas, setBannerIdeas] = useState<BannerIdea[]>([]);
+  const [bannerResults, setBannerResults] = useState<{ idea: BannerIdea; size: '2000x1000' | '768x960'; image_url: string }[]>([]);
+  const [processingProgress, setProcessingProgress] = useState<{ current: number; total: number; filename: string } | null>(null);
+
+  // Picture Model State
+  const [modelPictureJobs, setModelPictureJobs] = useState<ModelPictureJob[]>([]);
+  const [modelPictureResults, setModelPictureResults] = useState<ModelPictureResult[]>([]);
+  const [selectedPromptForEdit, setSelectedPromptForEdit] = useState<{ result: ModelPictureResult; packshot: ProcessedResult } | null>(null);
+  const [showPromptEditor, setShowPromptEditor] = useState(false);
+  const [isRegenerating, setIsRegenerating] = useState(false);
+
+  // Quick Upload State for Picture Model (bypass Luxury Packshot)
+  const [quickUploadFile, setQuickUploadFile] = useState<File | null>(null);
+  const [quickUploadPreview, setQuickUploadPreview] = useState<string | null>(null);
+
+  // ALLgro Flow State
+  const [allegroOutputCount, setAllegroOutputCount] = useState<number>(1); // Always 1 composite image (fixed)
+
+  // Ref for Quick Upload Zone (for scroll navigation)
+  const quickUploadRef = useRef<HTMLDivElement>(null);
+
+  // Cleanup Object URLs on unmount (Fix memory leak)
+  useEffect(() => {
+    return () => {
+      // Revoke all Object URLs to free memory
+      modelPictureResults.forEach(result => {
+        if (result.image_url.startsWith('blob:')) {
+          URL.revokeObjectURL(result.image_url);
+        }
+      });
+
+      // Cleanup processedResults (includes quick upload packshots)
+      processedResults.forEach(result => {
+        if (result.original_url.startsWith('blob:')) {
+          URL.revokeObjectURL(result.original_url);
+        }
+        if (result.processed_url.startsWith('blob:')) {
+          URL.revokeObjectURL(result.processed_url);
+        }
+      });
+
+      // Cleanup quick upload preview
+      if (quickUploadPreview) {
+        URL.revokeObjectURL(quickUploadPreview);
+      }
+    };
+  }, [modelPictureResults, processedResults, quickUploadPreview]);
+
   // API Key Management
   const { showApiKeyDialog, setShowApiKeyDialog, validateApiKey, handleApiKeyDialogContinue } = useApiKey();
 
@@ -419,6 +483,37 @@ export default function App() {
     }
   };
 
+  // Download Helper Function - Auto-generates filename based on original file + suffix
+  const downloadModelPicture = (result: ModelPictureResult, index: number = 0) => {
+    let filename: string;
+
+    if (result.original_filename) {
+      // Extract base filename without extension
+      const baseFilename = result.original_filename.replace(/\.[^/.]+$/, '');
+
+      // Determine suffix based on prompt type
+      let suffix: string;
+      if (result.prompt.description?.includes('Allegro') || result.packshot_id.startsWith('allegro_')) {
+        // Allegro flow: use index-based naming (allegro1, allegro2, etc.)
+        suffix = `_allegro${index + 1}`;
+      } else {
+        // Quick Picture Model: use pose name (standing, seated, walking)
+        suffix = `_${result.prompt.pose}`;
+      }
+
+      filename = `${baseFilename}${suffix}.jpg`;
+    } else {
+      // Fallback if original_filename is not available
+      filename = `model_${result.prompt.pose}_${result.id}.jpg`;
+    }
+
+    // Trigger download
+    const link = document.createElement('a');
+    link.href = result.image_url;
+    link.download = filename;
+    link.click();
+  };
+
   // State for Dragging
   const canvasRef = useRef<HTMLDivElement>(null);
   const [draggedItem, setDraggedItem] = useState<{ uid: string, startX: number, startY: number, initX: number, initY: number } | null>(null);
@@ -430,6 +525,52 @@ export default function App() {
     }, 9000);
     return () => clearTimeout(timer);
   }, []);
+
+  // Cleanup blob URLs to prevent memory leaks
+  useEffect(() => {
+    return () => {
+      // Revoke all blob URLs when component unmounts or results change
+      processedResults.forEach(result => {
+        if (result.original_url.startsWith('blob:')) {
+          URL.revokeObjectURL(result.original_url);
+        }
+        if (result.processed_url.startsWith('blob:')) {
+          URL.revokeObjectURL(result.processed_url);
+        }
+      });
+    };
+  }, [processedResults]);
+
+  // Cost estimation function
+  const estimateProcessingCost = (fileCount: number, mode: 'general' | 'shoe' | 'clothing' | 'packshot' | 'quick-model' | 'dynamic-model-studio' | 'allegro' | 'banner' | null): string => {
+    if (!mode) return '0.00';
+
+    // For banner mode, cost is per banner generation (not per image)
+    if (mode === 'banner') {
+      const selectedBannerCount = (bannerSizes.size2000x1000 ? 1 : 0) + (bannerSizes.size768x960 ? 1 : 0);
+      if (selectedBannerCount === 0) return '0.00';
+      // Ideas generation ($0.01) + image generation ($0.15 per banner)
+      const bannerCost = 0.01 + (selectedBannerCount * 0.15);
+      return bannerCost.toFixed(2);
+    }
+
+    if (fileCount === 0) return '0.00';
+
+    // Estimated cost per image based on mode complexity
+    const baseCost = {
+      general: 0.04,                // $0.04 per image
+      shoe: 0.06,                   // $0.06 per image (more complex prompts)
+      clothing: 0.08,               // $0.08 per image (most complex prompts)
+      packshot: 0.10,               // $0.10 per image (luxury packshot with background replacement)
+      'quick-model': 0.51,          // $0.51 per image (packshot $0.10 + model generation $0.41)
+      'dynamic-model-studio': 0.51, // $0.51 per image (packshot $0.10 + dynamic model generation $0.41)
+      'allegro': 0.37,              // $0.37 per image (prompt generation $0.01 + 3 images $0.36)
+      'banner': 0                   // Handled above
+    };
+
+    const totalCost = baseCost[mode] * fileCount;
+    return totalCost.toFixed(2);
+  };
 
   // -- LOGO PLACEMENT HANDLERS --
 
@@ -598,6 +739,849 @@ export default function App() {
     }
   };
 
+  // -- RETOUCH PROCESSING HANDLER --
+  const handleStartProcessing = async () => {
+    // Validation
+    if (!selectedMode) {
+      alert('Please select a processing mode');
+      return;
+    }
+
+    // Banner mode can work without uploaded files, other modes require files
+    if (selectedMode !== 'banner' && uploadedFiles.length === 0) {
+      alert('Please upload at least one image before processing');
+      return;
+    }
+
+    // Check API key before processing
+    if (!(await validateApiKey())) {
+      return;
+    }
+
+    // Start processing
+    setIsProcessing(true);
+    setProcessingProgress({ current: 0, total: uploadedFiles.length, filename: '' });
+
+    try {
+      // SPECIAL HANDLING for Banner Generator
+      if (selectedMode === 'banner') {
+        setProcessingProgress(null); // Clear progress
+
+        const selectedBannerCount = (bannerSizes.size2000x1000 ? 1 : 0) + (bannerSizes.size768x960 ? 1 : 0);
+
+        if (selectedBannerCount === 0) {
+          alert('Please select at least one banner size');
+          setIsProcessing(false);
+          return;
+        }
+
+        const sizesText = [
+          bannerSizes.size2000x1000 && '2000×1000 (Landscape)',
+          bannerSizes.size768x960 && '768×960 (Portrait)'
+        ].filter(Boolean).join(', ');
+
+        const costPerIdea = 0.01;
+        const costPerBanner = 0.15;
+        const totalCost = costPerIdea + (selectedBannerCount * costPerBanner);
+
+        const confirmGeneration = window.confirm(
+          `Banner Generator - Polish Marketing Banners\n\n` +
+          `• Theme: ${bannerTheme || 'Auto-detect upcoming event'}\n` +
+          `• Image: ${uploadedFiles.length > 0 ? 'Yes (product-focused)' : 'No (generic design)'}\n` +
+          `• Sizes: ${sizesText}\n` +
+          `• Output: ${selectedBannerCount} banner(s)\n\n` +
+          `Process:\n` +
+          `1. Generate 3 creative ideas (Polish text)\n` +
+          `2. Create ${selectedBannerCount} banner(s) with selected sizes\n\n` +
+          `Estimated time: ~${30 + (selectedBannerCount * 30)}s\n` +
+          `Estimated cost: $${totalCost.toFixed(2)}\n\n` +
+          `Continue?`
+        );
+
+        if (!confirmGeneration) {
+          setIsProcessing(false);
+          return;
+        }
+
+        try {
+          // Step 1: Generate banner ideas
+          console.log('Step 1: Generating banner ideas...');
+          const imageFile = uploadedFiles.length > 0 ? uploadedFiles[0] : null;
+
+          const ideas = await generateBannerIdeas(imageFile, bannerTheme);
+          setBannerIdeas(ideas);
+
+          console.log('Generated 3 banner ideas:', ideas.map(i => i.title).join(', '));
+
+          // Step 2: Generate banner images
+          console.log('Step 2: Generating banner images...');
+          const banners = await generateBannerImages(
+            ideas,
+            bannerSizes,
+            (current, total, detail) => {
+              console.log(`Progress: ${current}/${total} - ${detail}`);
+            }
+          );
+
+          setBannerResults(banners);
+
+          console.log(`Successfully generated ${banners.length} banner(s)!`);
+          alert(`Successfully generated ${banners.length} banner(s)!\n\nScroll down to view and download your banners.`);
+
+          // Clear uploaded files after processing
+          setUploadedFiles([]);
+
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+          console.error('Banner generation failed:', errorMessage);
+          alert(`Banner generation failed: ${errorMessage}`);
+        } finally {
+          setIsProcessing(false);
+        }
+
+        return; // Exit early for banner mode
+      }
+
+      // SPECIAL HANDLING for ALLgro Flow - skip enhancement, go directly to image generation
+      if (selectedMode === 'allegro') {
+        setProcessingProgress(null); // Clear progress
+
+        const imageDescriptions = allegroOutputCount === 1
+          ? '1 composite image (all 3 views in one layout)'
+          : allegroOutputCount === 2
+          ? '2 square images:\n  1. Model legs wearing shoes\n  2. Side profile view'
+          : '3 square images:\n  1. Model legs wearing shoes\n  2. Side profile view\n  3. Top-down bird\'s-eye view';
+
+        const costPerImage = allegroOutputCount === 1 ? 0.13 : allegroOutputCount === 2 ? 0.25 : 0.37;
+
+        const confirmGeneration = window.confirm(
+          `ALLgro Flow - E-Commerce Layout Generation\n\n` +
+          `• ${uploadedFiles.length} shoe image(s) selected\n` +
+          `• Output: ${imageDescriptions}\n\n` +
+          `Estimated time: ~${uploadedFiles.length * 35}s (parallel mode)\n` +
+          `Estimated cost: $${(uploadedFiles.length * costPerImage).toFixed(2)}\n\n` +
+          `Continue?`
+        );
+
+        if (confirmGeneration) {
+          // Generate Allegro images for each shoe
+          for (let i = 0; i < uploadedFiles.length; i++) {
+            const shoeFile = uploadedFiles[i];
+
+            // Create job ID outside try block so it's accessible in catch block
+            const jobId = `allegro_${Date.now()}_${i}`;
+
+            try {
+              // Create job
+              const job: ModelPictureJob = {
+                id: jobId,
+                packshot_id: `allegro_${i}`,
+                status: 'generating_prompts',
+                progress: {
+                  current: 0,
+                  total: 4,
+                  step: `Processing ${i + 1} of ${uploadedFiles.length}: Generating ALLgro prompts...`
+                }
+              };
+
+              setModelPictureJobs(prev => [...prev, job]);
+
+              // Generate Allegro composite image (single split-screen image)
+              const allegroResult = await createAllegroCompositeImage(
+                shoeFile,
+                (step, current, total, detail) => {
+                  setModelPictureJobs(prev => prev.map(j =>
+                    j.id === jobId
+                      ? {
+                        ...j,
+                        status: step === 'prompts' ? 'generating_prompts' : 'generating_images',
+                        progress: {
+                          current: step === 'prompts' ? 1 : 2,
+                          total: 2,
+                          step: step === 'prompts'
+                            ? `Processing ${i + 1} of ${uploadedFiles.length}: Generating composite prompt...`
+                            : `Processing ${i + 1} of ${uploadedFiles.length}: Generating composite image...`
+                        }
+                      }
+                      : j
+                  ));
+                }
+              );
+
+              // Store result (single composite image)
+              const newResults: ModelPictureResult[] = [{
+                id: `allegro_result_${Date.now()}_${i}`,
+                job_id: jobId,
+                packshot_id: `allegro_${i}`,
+                prompt: {
+                  pose: 'standing',
+                  description: 'Allegro composite split-screen layout',
+                  prompt: allegroResult.prompt
+                },
+                image_url: allegroResult.image_url,
+                timestamp: new Date().toISOString(),
+                original_filename: shoeFile.name
+              }];
+
+              setModelPictureResults(prev => [...prev, ...newResults]);
+
+              // Mark job as complete
+              setModelPictureJobs(prev => prev.map(j =>
+                j.id === jobId
+                  ? { ...j, status: 'completed', progress: { ...j.progress, current: 2 } }
+                  : j
+              ));
+
+            } catch (error) {
+              console.error(`ALLgro generation failed for ${shoeFile.name}:`, error);
+
+              // Mark job as failed - Use jobId variable instead of recreating timestamp
+              setModelPictureJobs(prev => prev.map(j =>
+                j.id === jobId
+                  ? { ...j, status: 'failed', error: error instanceof Error ? error.message : 'Unknown error' }
+                  : j
+              ));
+            }
+          }
+
+          alert(`ALLgro Flow complete! Generated ${uploadedFiles.length} composite image(s).`);
+        }
+
+        setIsProcessing(false);
+        setProcessingProgress(null);
+        setUploadedFiles([]); // Clear uploaded files after processing
+        return; // Skip enhancement flow
+      }
+
+      // Determine actual enhancement mode
+      // Both 'quick-model' and 'dynamic-model-studio' use 'packshot' enhancement
+      const enhanceMode = (selectedMode === 'quick-model' || selectedMode === 'dynamic-model-studio')
+        ? 'packshot'
+        : selectedMode;
+
+      // Use real Gemini AI to enhance images with PARALLEL processing (3x faster with 3 API keys)
+      const results = await enhanceImageBatchParallelChunked(
+        uploadedFiles,
+        enhanceMode,
+        (current, total, filename) => {
+          // Update progress as each image is processed
+          setProcessingProgress({ current, total, filename });
+        }
+      );
+
+      // Format results with all necessary metadata
+      const formattedResults = results.map((result, index) => ({
+        id: `result_${Date.now()}_${index}`,
+        original_url: result.original_url,
+        processed_url: result.processed_url,
+        mode: selectedMode,
+        filename: result.filename,
+        timestamp: new Date().toISOString()
+      }));
+
+      setProcessedResults(formattedResults);
+
+      // Success notification
+      const successCount = results.filter(r => r.processed_url !== r.original_url).length;
+      alert(`Successfully enhanced ${successCount} of ${uploadedFiles.length} image(s) using ${selectedMode} mode!`);
+
+      // AUTO GENERATE MODEL PICTURES if mode is 'quick-model' or 'dynamic-model-studio'
+      if (selectedMode === 'quick-model' || selectedMode === 'dynamic-model-studio') {
+        setProcessingProgress(null); // Clear enhancement progress
+
+        const templateType = selectedMode === 'dynamic-model-studio' ? 'dynamic' : 'classic';
+        const modeName = selectedMode === 'dynamic-model-studio' ? 'Dynamic Model & Studio' : 'Quick Picture Model';
+
+        // Confirm before starting model generation
+        const confirmGeneration = window.confirm(
+          `Enhancement complete! Continue with ${modeName} Generation?\n\n` +
+          `• ${formattedResults.length} packshot(s) enhanced\n` +
+          `• Will generate 3 model pictures per packshot\n` +
+          `• Style: ${templateType === 'dynamic' ? 'Colorful backgrounds, dynamic poses' : 'White background, classic poses'}\n` +
+          `• Total: ${formattedResults.length * 3} model images\n\n` +
+          `Estimated time: ~${formattedResults.length * 40}s (parallel mode)\n` +
+          `Estimated cost: $${(formattedResults.length * 0.41).toFixed(2)}\n\n` +
+          `Continue?`
+        );
+
+        if (confirmGeneration) {
+          // Generate model pictures for each packshot
+          for (let i = 0; i < formattedResults.length; i++) {
+            const packshot = formattedResults[i];
+
+            try {
+              // Convert processed_url to File
+              const response = await fetch(packshot.processed_url);
+              const blob = await response.blob();
+              const file = new File([blob], packshot.filename, { type: 'image/png' });
+
+              // Create job
+              const jobId = `job_${Date.now()}_${i}`;
+              const job: ModelPictureJob = {
+                id: jobId,
+                packshot_id: packshot.id,
+                status: 'generating_prompts',
+                progress: {
+                  current: 0,
+                  total: 4,
+                  step: `Processing ${i + 1} of ${formattedResults.length}: Generating prompts...`
+                }
+              };
+
+              setModelPictureJobs(prev => [...prev, job]);
+
+              // Generate model pictures with parallel processing (use dynamic template if needed)
+              const modelResults = await createPictureModelCompleteParallel(
+                file,
+                (step, current, total, detail) => {
+                  if (step === 'prompts') {
+                    setModelPictureJobs(prev => prev.map(j =>
+                      j.id === jobId
+                        ? { ...j, status: 'generating_prompts', progress: { current: 1, total: 4, step: `${i + 1}/${formattedResults.length}: Generating prompts...` } }
+                        : j
+                    ));
+                  } else if (step === 'images') {
+                    setModelPictureJobs(prev => prev.map(j =>
+                      j.id === jobId
+                        ? { ...j, status: 'generating_images', progress: { current: 1 + (current || 0), total: 4, step: `${i + 1}/${formattedResults.length}: Generating image ${current} of ${total}...` } }
+                        : j
+                    ));
+                  }
+                },
+                templateType // Pass template type here!
+              );
+
+              // Add results
+              const newResults: ModelPictureResult[] = modelResults.map((r, idx) => ({
+                id: `model_${Date.now()}_${i}_${idx}`,
+                packshot_id: packshot.id,
+                prompt: r.prompt,
+                image_url: r.image_url,
+                error: r.error,
+                timestamp: new Date().toISOString(),
+                original_filename: packshot.filename
+              }));
+
+              setModelPictureResults(prev => [...prev, ...newResults]);
+
+              // Mark job as completed
+              setModelPictureJobs(prev => prev.map(j =>
+                j.id === jobId
+                  ? { ...j, status: 'completed', progress: { current: 4, total: 4, step: 'Completed!' } }
+                  : j
+              ));
+
+            } catch (error) {
+              console.error(`Failed to generate model pictures for ${packshot.filename}:`, error);
+
+              // Mark job as error
+              setModelPictureJobs(prev => prev.map(j =>
+                j.id === `job_${Date.now()}_${i}`
+                  ? { ...j, status: 'error', progress: { current: 0, total: 4, step: 'Failed!' } }
+                  : j
+              ));
+            }
+          }
+
+          alert(`${modeName} Generation complete! Generated ${formattedResults.length * 3} model pictures.`);
+        }
+      }
+
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error('Processing failed:', errorMessage);
+
+      // Handle specific error types
+      if (errorMessage.includes('API key')) {
+        handleApiError(error);
+      } else {
+        alert(`Processing failed: ${errorMessage}. Please try again.`);
+      }
+    } finally {
+      setIsProcessing(false);
+      setProcessingProgress(null);
+      setUploadedFiles([]); // Clear uploaded files after processing
+    }
+  };
+
+  // Handle Picture Model Creation
+  const handleCreatePictureModel = async (packshot: ProcessedResult) => {
+    // Cost warning
+    const confirmed = window.confirm(
+      `Create Picture Model will:\n\n` +
+      `• Generate 3 AI prompts (Step 1)\n` +
+      `• Generate 3 model images (Step 2)\n\n` +
+      `Estimated cost: $0.41\n` +
+      `Processing time: ~2-3 minutes\n\n` +
+      `Continue?`
+    );
+
+    if (!confirmed) return;
+
+    // Check API key
+    if (!(await validateApiKey())) {
+      return;
+    }
+
+    // Create job
+    const jobId = `job_${Date.now()}`;
+    const job: ModelPictureJob = {
+      id: jobId,
+      packshot_id: packshot.id,
+      status: 'generating_prompts',
+      progress: {
+        current: 0,
+        total: 4, // 1 prompt generation + 3 image generations
+        step: 'Generating AI prompts...'
+      }
+    };
+
+    setModelPictureJobs(prev => [...prev, job]);
+
+    try {
+      // Get original packshot file from URL
+      const response = await fetch(packshot.processed_url);
+      const blob = await response.blob();
+      const file = new File([blob], packshot.filename, { type: 'image/png' });
+
+      // Run the complete flow with PARALLEL generation (3x faster with 3 API keys)
+      const results = await createPictureModelCompleteParallel(
+        file,
+        (step, current, total, detail) => {
+          // Update job progress
+          setModelPictureJobs(prev => prev.map(j => {
+            if (j.id !== jobId) return j;
+
+            if (step === 'prompts') {
+              return {
+                ...j,
+                status: 'generating_prompts',
+                progress: {
+                  current: 1,
+                  total: 4,
+                  step: 'Analyzing shoe and generating prompts...'
+                }
+              };
+            } else {
+              // Images step
+              return {
+                ...j,
+                status: 'generating_images',
+                progress: {
+                  current: (current || 0) + 1, // +1 to account for prompt step
+                  total: 4,
+                  step: `Generating ${detail || 'model'} pose... (${current}/${total})`
+                }
+              };
+            }
+          }));
+        }
+      );
+
+      // Format and save results
+      const modelResults: ModelPictureResult[] = results.map((result, index) => ({
+        id: `model_${Date.now()}_${index}`,
+        packshot_id: packshot.id,
+        prompt: result.prompt,
+        image_url: result.image_url,
+        created_at: new Date().toISOString(),
+        isEditable: true,
+        error: result.error, // Include error message if generation failed
+        original_filename: packshot.filename
+      }));
+
+      setModelPictureResults(prev => [...prev, ...modelResults]);
+
+      // Update job as completed
+      setModelPictureJobs(prev => prev.map(j => {
+        if (j.id !== jobId) return j;
+        return {
+          ...j,
+          status: 'completed',
+          progress: {
+            current: 4,
+            total: 4,
+            step: 'Complete!'
+          },
+          results: modelResults
+        };
+      }));
+
+      alert(`Successfully generated ${modelResults.length} model pictures!`);
+
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error('Picture model creation failed:', errorMessage);
+
+      // Update job as error
+      setModelPictureJobs(prev => prev.map(j => {
+        if (j.id !== jobId) return j;
+        return {
+          ...j,
+          status: 'error',
+          error: errorMessage
+        };
+      }));
+
+      if (errorMessage.includes('API key')) {
+        handleApiError(error);
+      } else {
+        alert(`Failed to create picture model: ${errorMessage}`);
+      }
+    }
+  };
+
+  // Handle Allegro Model Creation from Processed Result
+  const handleCreateAllegroModel = async (packshot: ProcessedResult) => {
+    // Cost warning
+    const confirmed = window.confirm(
+      `Create Allegro Model will:\n\n` +
+      `• Generate 1 composite square image\n` +
+      `• Split-screen layout with 3 views:\n` +
+      `  - Model legs (low-angle shot)\n` +
+      `  - Side profile\n` +
+      `  - Top-down view\n\n` +
+      `Estimated cost: $0.13\n` +
+      `Processing time: ~45 seconds\n\n` +
+      `Continue?`
+    );
+
+    if (!confirmed) return;
+
+    // Check API key
+    if (!(await validateApiKey())) {
+      return;
+    }
+
+    // Create job
+    const jobId = `allegro_job_${Date.now()}`;
+    const job: ModelPictureJob = {
+      id: jobId,
+      packshot_id: packshot.id,
+      status: 'generating_prompts',
+      progress: {
+        current: 0,
+        total: 2, // 1 prompt generation + 1 composite image
+        step: 'Generating Allegro composite prompt...'
+      }
+    };
+
+    setModelPictureJobs(prev => [...prev, job]);
+
+    try {
+      // Get original packshot file from URL
+      const response = await fetch(packshot.processed_url);
+      const blob = await response.blob();
+      const file = new File([blob], packshot.filename, { type: 'image/png' });
+
+      // Generate Allegro composite image
+      const allegroResult = await createAllegroCompositeImage(
+        file,
+        (step, current, total, detail) => {
+          setModelPictureJobs(prev => prev.map(j =>
+            j.id === jobId
+              ? {
+                ...j,
+                status: step === 'prompts' ? 'generating_prompts' : 'generating_images',
+                progress: {
+                  current: step === 'prompts' ? 1 : 2,
+                  total: 2,
+                  step: step === 'prompts'
+                    ? 'Generating composite prompt...'
+                    : 'Generating composite image...'
+                }
+              }
+              : j
+          ));
+        }
+      );
+
+      // Store result
+      const allegroModelResult: ModelPictureResult = {
+        id: `allegro_result_${Date.now()}`,
+        packshot_id: packshot.id,
+        prompt: {
+          pose: 'standing',
+          description: 'Allegro composite split-screen layout',
+          prompt: allegroResult.prompt
+        },
+        image_url: allegroResult.image_url,
+        created_at: new Date().toISOString(),
+        isEditable: false,
+        original_filename: packshot.filename
+      };
+
+      setModelPictureResults(prev => [...prev, allegroModelResult]);
+
+      // Update job as completed
+      setModelPictureJobs(prev => prev.map(j => {
+        if (j.id !== jobId) return j;
+        return {
+          ...j,
+          status: 'completed',
+          progress: {
+            current: 2,
+            total: 2,
+            step: 'Complete!'
+          }
+        };
+      }));
+
+      alert('Successfully generated Allegro composite image!');
+
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error('Allegro model creation failed:', errorMessage);
+
+      // Update job as error
+      setModelPictureJobs(prev => prev.map(j => {
+        if (j.id !== jobId) return j;
+        return {
+          ...j,
+          status: 'error',
+          error: errorMessage
+        };
+      }));
+
+      if (errorMessage.includes('API key')) {
+        handleApiError(error);
+      } else {
+        alert(`Failed to create Allegro model: ${errorMessage}`);
+      }
+    }
+  };
+
+  // Handle Regenerate Single Image
+  const handleRegenerateImage = async (
+    result: ModelPictureResult,
+    packshot: ProcessedResult,
+    editedPrompt: string
+  ) => {
+    setIsRegenerating(true);
+
+    try {
+      // Get original packshot file
+      const response = await fetch(packshot.processed_url);
+      const blob = await response.blob();
+      const file = new File([blob], packshot.filename, { type: 'image/png' });
+
+      // Generate new image
+      const newImageUrl = await generateModelPicture(editedPrompt, file);
+
+      // Update result
+      setModelPictureResults(prev => prev.map(r => {
+        if (r.id !== result.id) return r;
+        return {
+          ...r,
+          image_url: newImageUrl,
+          prompt: {
+            ...r.prompt,
+            prompt: editedPrompt
+          }
+        };
+      }));
+
+      alert('Image regenerated successfully!');
+
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error('Regeneration failed:', errorMessage);
+
+      if (errorMessage.includes('API key')) {
+        handleApiError(error);
+      } else {
+        alert(`Failed to regenerate: ${errorMessage}`);
+      }
+    } finally {
+      setIsRegenerating(false);
+      setShowPromptEditor(false);
+      setSelectedPromptForEdit(null);
+    }
+  };
+
+  // Handle Quick Upload for Picture Model
+  const handleQuickUpload = (files: File[]) => {
+    if (files.length === 0) return;
+
+    const file = files[0]; // Only take first file
+
+    // Validate file type
+    const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    if (!validTypes.includes(file.type)) {
+      alert('Please upload a valid image file (PNG, JPG, or WEBP)');
+      return;
+    }
+
+    // Validate file size (max 10MB)
+    const maxSize = 10 * 1024 * 1024;
+    if (file.size > maxSize) {
+      alert('File size must be less than 10MB');
+      return;
+    }
+
+    // Set file and create preview
+    setQuickUploadFile(file);
+    const previewUrl = URL.createObjectURL(file);
+    setQuickUploadPreview(previewUrl);
+  };
+
+  // Clear Quick Upload
+  const handleClearQuickUpload = () => {
+    if (quickUploadPreview) {
+      URL.revokeObjectURL(quickUploadPreview);
+    }
+    setQuickUploadFile(null);
+    setQuickUploadPreview(null);
+  };
+
+  // Scroll to Quick Upload Zone
+  const scrollToQuickUpload = () => {
+    quickUploadRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center'
+    });
+  };
+
+  // Generate Picture Model from Quick Upload
+  const handleQuickGenerate = async () => {
+    if (!quickUploadFile) return;
+
+    // Cost warning
+    const confirmed = window.confirm(
+      `Quick Picture Model Generation will:\n\n` +
+      `• Analyze your shoe image (Step 1)\n` +
+      `• Generate 3 AI prompts (Step 2)\n` +
+      `• Generate 3 model images in parallel (Step 3)\n\n` +
+      `Estimated cost: $0.41\n` +
+      `Processing time: ~40 seconds (parallel mode)\n\n` +
+      `Continue?`
+    );
+
+    if (!confirmed) return;
+
+    // Check API key
+    if (!(await validateApiKey())) {
+      return;
+    }
+
+    // Create temporary packshot for tracking
+    const tempPackshotId = `quick_${Date.now()}`;
+    const jobId = `job_${Date.now()}`;
+    const job: ModelPictureJob = {
+      id: jobId,
+      packshot_id: tempPackshotId,
+      status: 'generating_prompts',
+      progress: {
+        current: 0,
+        total: 4,
+        step: 'Generating AI prompts...'
+      }
+    };
+
+    setModelPictureJobs(prev => [...prev, job]);
+
+    try {
+      // Run the complete flow with PARALLEL generation
+      const results = await createPictureModelCompleteParallel(
+        quickUploadFile,
+        (step, current, total, detail) => {
+          setModelPictureJobs(prev => prev.map(j => {
+            if (j.id !== jobId) return j;
+
+            if (step === 'prompts') {
+              return {
+                ...j,
+                status: 'generating_prompts',
+                progress: {
+                  current: 1,
+                  total: 4,
+                  step: 'Analyzing shoe and generating prompts...'
+                }
+              };
+            } else {
+              return {
+                ...j,
+                status: 'generating_images',
+                progress: {
+                  current: (current || 0) + 1,
+                  total: 4,
+                  step: `Generating ${detail || 'model'} pose... (${current}/${total})`
+                }
+              };
+            }
+          }));
+        }
+      );
+
+      // Create a fake packshot result for display
+      const fakePackshot: ProcessedResult = {
+        id: tempPackshotId,
+        original_url: quickUploadPreview!,
+        processed_url: quickUploadPreview!,
+        filename: quickUploadFile.name,
+        mode: 'packshot',
+        timestamp: Date.now()
+      };
+
+      // Add fake packshot to results for reference
+      setProcessedResults(prev => [...prev, fakePackshot]);
+
+      // Format and save model results
+      const modelResults: ModelPictureResult[] = results.map((result, index) => ({
+        id: `model_${Date.now()}_${index}`,
+        packshot_id: tempPackshotId,
+        prompt: result.prompt,
+        image_url: result.image_url,
+        created_at: new Date().toISOString(),
+        isEditable: true,
+        error: result.error,
+        original_filename: quickUploadFile.name
+      }));
+
+      setModelPictureResults(prev => [...prev, ...modelResults]);
+
+      // Update job as completed
+      setModelPictureJobs(prev => prev.map(j => {
+        if (j.id !== jobId) return j;
+        return {
+          ...j,
+          status: 'completed',
+          progress: {
+            current: 4,
+            total: 4,
+            step: 'Completed!'
+          }
+        };
+      }));
+
+      // Reset upload form (but keep preview URL for gallery display)
+      // Don't revoke URL here - it's used by fakePackshot in gallery
+      setQuickUploadFile(null);
+      setQuickUploadPreview(null);
+
+      alert('Picture models generated successfully!');
+
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      console.error('Quick generation failed:', errorMessage);
+
+      setModelPictureJobs(prev => prev.map(j => {
+        if (j.id !== jobId) return j;
+        return {
+          ...j,
+          status: 'error',
+          error: errorMessage
+        };
+      }));
+
+      if (errorMessage.includes('API key')) {
+        handleApiError(error);
+      } else {
+        alert(`Failed to generate: ${errorMessage}`);
+      }
+    }
+  };
+
   if (showIntro) {
     return <IntroSequence onComplete={() => setShowIntro(false)} />;
   }
@@ -614,7 +1598,7 @@ export default function App() {
       <aside className="w-64 border-r border-zinc-800 bg-zinc-950/50 hidden md:flex flex-col">
         <div className="h-16 border-b border-zinc-800 flex items-center px-6">
           <Package className="text-indigo-500 mr-2" />
-          <span className="font-bold text-lg tracking-tight">SKU FOUNDRY</span>
+          <span className="font-bold text-lg tracking-tight">ZIRA IMAGE</span>
         </div>
 
         <div className="p-4 space-y-2 flex-1">
@@ -638,12 +1622,18 @@ export default function App() {
             number={2}
             onClick={() => setView('studio')} 
           />
-          <NavButton 
-            icon={<ImageIcon size={18} />} 
-            label="Gallery" 
-            active={view === 'gallery'} 
+          <NavButton
+            icon={<ImageIcon size={18} />}
+            label="Gallery"
+            active={view === 'gallery'}
             number={3}
-            onClick={() => setView('gallery')} 
+            onClick={() => setView('gallery')}
+          />
+          <NavButton
+            icon={<SprayCan size={18} />}
+            label="Retouch"
+            active={view === 'retouch'}
+            onClick={() => setView('retouch')}
           />
         </div>
 
@@ -658,7 +1648,7 @@ export default function App() {
       <div className="md:hidden fixed top-0 left-0 right-0 h-16 bg-zinc-950 border-b border-zinc-800 flex items-center justify-between px-4 z-50">
         <div className="flex items-center">
           <Package className="text-indigo-500 mr-2" />
-          <span className="font-bold text-lg">SKU FOUNDRY</span>
+          <span className="font-bold text-lg">ZIRA IMAGE</span>
         </div>
         <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="p-2 text-zinc-400 hover:text-white">
           {isMobileMenuOpen ? <X /> : <Menu />}
@@ -689,17 +1679,23 @@ export default function App() {
               number={2}
               onClick={() => { setView('studio'); setIsMobileMenuOpen(false); }} 
             />
-            <NavButton 
-              icon={<ImageIcon size={18} />} 
-              label="Gallery" 
-              active={view === 'gallery'} 
+            <NavButton
+              icon={<ImageIcon size={18} />}
+              label="Gallery"
+              active={view === 'gallery'}
               number={3}
-              onClick={() => { setView('gallery'); setIsMobileMenuOpen(false); }} 
+              onClick={() => { setView('gallery'); setIsMobileMenuOpen(false); }}
+            />
+            <NavButton
+              icon={<SprayCan size={18} />}
+              label="Retouch"
+              active={view === 'retouch'}
+              onClick={() => { setView('retouch'); setIsMobileMenuOpen(false); }}
             />
           </div>
           
           <div className="mt-auto pb-8 border-t border-zinc-800 pt-6">
-              <p className="text-xs text-zinc-500 text-center mb-4">SKU FOUNDRY Mobile v1.0</p>
+              <p className="text-xs text-zinc-500 text-center mb-4">ZIRA IMAGE Mobile v1.0</p>
           </div>
         </div>
       )}
@@ -742,6 +1738,231 @@ export default function App() {
                  <Download size={16} />
                  Download
                </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Retouch Image Zoom Modal */}
+      {zoomedImage && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => setZoomedImage(null)}
+        >
+          <div className="relative max-w-6xl w-full h-full flex flex-col items-center justify-center" onClick={e => e.stopPropagation()}>
+            {/* Close Button */}
+            <button
+              onClick={() => setZoomedImage(null)}
+              className="absolute top-4 right-4 md:top-0 md:-right-12 p-2 bg-zinc-800 text-white rounded-full hover:bg-zinc-700 transition-colors z-50 border border-zinc-700"
+            >
+              <X size={24} />
+            </button>
+
+            {/* Image Container */}
+            <div className="relative w-full flex-1 flex items-center justify-center overflow-hidden rounded-lg">
+              <img
+                src={zoomedImage.url}
+                alt={zoomedImage.type === 'before' ? 'Original Image' : 'Processed Image'}
+                className="max-w-full max-h-[85vh] object-contain shadow-2xl"
+              />
+            </div>
+
+            {/* Caption / Actions */}
+            <div className="mt-4 bg-zinc-900/90 backdrop-blur border border-zinc-700 px-6 py-3 rounded-full flex items-center gap-4">
+               <div className="flex items-center gap-2">
+                  {zoomedImage.type === 'before' ? (
+                     <ImageIcon size={16} className="text-zinc-400" />
+                  ) : (
+                     <Sparkles size={16} className="text-indigo-400" />
+                  )}
+                  <p className="text-sm text-zinc-300">
+                    {zoomedImage.type === 'before' ? 'Original Image' : 'Processed Image'}
+                  </p>
+               </div>
+               <div className="h-4 w-px bg-zinc-700"></div>
+               <div className="flex items-center gap-2 text-xs text-zinc-500">
+                  {zoomedImage.result.mode === 'general' && <Zap size={14} className="text-indigo-400" />}
+                  {zoomedImage.result.mode === 'shoe' && <Shirt size={14} className="text-purple-400" />}
+                  {zoomedImage.result.mode === 'clothing' && <Layers size={14} className="text-pink-400" />}
+                  {zoomedImage.result.mode === 'packshot' && <Camera size={14} className="text-amber-400" />}
+                  <span className="capitalize">{zoomedImage.result.mode} Mode</span>
+               </div>
+               <div className="h-4 w-px bg-zinc-700"></div>
+               <button
+                 onClick={() => {
+                    const link = document.createElement('a');
+                    link.href = zoomedImage.url;
+                    link.download = `retouch_${zoomedImage.type}_${zoomedImage.result.id}.png`;
+                    link.click();
+                 }}
+                 className="text-indigo-400 hover:text-indigo-300 text-sm font-medium flex items-center gap-2"
+               >
+                 <Download size={16} />
+                 Download
+               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Model Picture Zoom Modal */}
+      {zoomedModelPicture && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => setZoomedModelPicture(null)}
+        >
+          <div className="relative max-w-6xl w-full h-full flex flex-col items-center justify-center" onClick={e => e.stopPropagation()}>
+            {/* Close Button */}
+            <button
+              onClick={() => setZoomedModelPicture(null)}
+              className="absolute top-4 right-4 md:top-0 md:-right-12 p-2 bg-zinc-800 text-white rounded-full hover:bg-zinc-700 transition-colors z-50 border border-zinc-700"
+            >
+              <X size={24} />
+            </button>
+
+            {/* Image Container */}
+            <div className="relative w-full flex-1 flex items-center justify-center overflow-hidden rounded-lg">
+              <img
+                src={zoomedModelPicture.result.image_url}
+                alt={`${zoomedModelPicture.result.prompt.pose} pose`}
+                className="max-w-full max-h-[85vh] object-contain shadow-2xl"
+              />
+            </div>
+
+            {/* Caption / Actions */}
+            <div className="mt-4 bg-zinc-900/90 backdrop-blur border border-zinc-700 px-6 py-3 rounded-full flex items-center gap-4">
+               <div className="flex items-center gap-2">
+                  <Camera size={16} className="text-amber-400" />
+                  <p className="text-sm text-zinc-300 capitalize">
+                    {zoomedModelPicture.result.prompt.pose} Pose
+                  </p>
+               </div>
+               <div className="h-4 w-px bg-zinc-700"></div>
+               <div className="flex items-center gap-2 text-xs text-zinc-500">
+                  <Sparkles size={14} className="text-amber-400" />
+                  <span>Model Picture</span>
+               </div>
+               <div className="h-4 w-px bg-zinc-700"></div>
+               <button
+                 onClick={() => downloadModelPicture(zoomedModelPicture.result, zoomedModelPicture.index)}
+                 className="text-indigo-400 hover:text-indigo-300 text-sm font-medium flex items-center gap-2"
+               >
+                 <Download size={16} />
+                 Download
+               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Prompt Editor Modal */}
+      {showPromptEditor && selectedPromptForEdit && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => {
+            setShowPromptEditor(false);
+            setSelectedPromptForEdit(null);
+          }}
+        >
+          <div className="relative max-w-4xl w-full bg-zinc-900 border border-zinc-800 rounded-xl p-6" onClick={e => e.stopPropagation()}>
+            {/* Close Button */}
+            <button
+              onClick={() => {
+                setShowPromptEditor(false);
+                setSelectedPromptForEdit(null);
+              }}
+              className="absolute top-4 right-4 p-2 bg-zinc-800 text-white rounded-full hover:bg-zinc-700 transition-colors border border-zinc-700"
+            >
+              <X size={20} />
+            </button>
+
+            {/* Header */}
+            <div className="mb-6">
+              <h2 className="text-xl font-bold mb-2 flex items-center gap-2">
+                <Repeat size={24} className="text-amber-400" />
+                Edit & Regenerate Picture
+              </h2>
+              <p className="text-sm text-zinc-400">
+                Edit the AI prompt below and click "Regenerate" to create a new image with your changes.
+              </p>
+            </div>
+
+            {/* Current Image Preview */}
+            <div className="mb-6 flex items-start gap-4">
+              <div>
+                <p className="text-xs text-zinc-500 mb-2">Current Image</p>
+                <img
+                  src={selectedPromptForEdit.result.image_url}
+                  alt={selectedPromptForEdit.result.prompt.pose}
+                  className="w-32 h-40 object-cover rounded-lg border border-zinc-700"
+                />
+                <div className="mt-2 bg-amber-500/10 border border-amber-500/30 px-2 py-1 rounded text-xs text-amber-400 text-center">
+                  {selectedPromptForEdit.result.prompt.pose}
+                </div>
+              </div>
+
+              <div className="flex-1">
+                <p className="text-xs text-zinc-500 mb-2">Description</p>
+                <p className="text-sm text-zinc-300 mb-4">{selectedPromptForEdit.result.prompt.description}</p>
+
+                <p className="text-xs text-zinc-500 mb-2">AI Prompt</p>
+                <textarea
+                  id="prompt-editor-textarea"
+                  className="w-full h-40 bg-zinc-800 border border-zinc-700 rounded-lg p-3 text-sm text-zinc-100 focus:outline-none focus:border-amber-500 font-mono"
+                  defaultValue={selectedPromptForEdit.result.prompt.prompt}
+                  placeholder="Edit the AI prompt here..."
+                />
+              </div>
+            </div>
+
+            {/* Cost Warning */}
+            <div className="mb-6 bg-amber-500/10 border border-amber-500/30 rounded-lg p-4">
+              <div className="flex items-start gap-3">
+                <Zap size={20} className="text-amber-400 mt-0.5" />
+                <div>
+                  <p className="text-sm font-medium text-amber-400 mb-1">Regeneration Cost</p>
+                  <p className="text-xs text-zinc-400">
+                    This will cost approximately <strong className="text-amber-400">$0.10</strong> to generate 1 new image using Gemini 3 Pro Image Preview.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Actions */}
+            <div className="flex gap-3">
+              <Button
+                variant="outline"
+                className="flex-1"
+                onClick={() => {
+                  setShowPromptEditor(false);
+                  setSelectedPromptForEdit(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                className="flex-1 bg-amber-500 hover:bg-amber-600 border-amber-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                icon={isRegenerating ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                disabled={isRegenerating}
+                onClick={() => {
+                  const textarea = document.getElementById('prompt-editor-textarea') as HTMLTextAreaElement;
+                  const editedPrompt = textarea.value.trim();
+
+                  if (!editedPrompt) {
+                    alert('Please enter a prompt');
+                    return;
+                  }
+
+                  handleRegenerateImage(
+                    selectedPromptForEdit.result,
+                    selectedPromptForEdit.packshot,
+                    editedPrompt
+                  );
+                }}
+              >
+                {isRegenerating ? 'Regenerating...' : 'Regenerate Image ($0.10)'}
+              </Button>
             </div>
           </div>
         </div>
@@ -1036,6 +2257,899 @@ export default function App() {
                           <Button onClick={() => setView('studio')}>Go to Studio</Button>
                        </div>
                     )}
+                 </div>
+              </div>
+           )}
+
+           {/* --- RETOUCH VIEW --- */}
+           {view === 'retouch' && (
+              <div className="animate-fade-in">
+                 <div className="mb-8">
+                    <h2 className="text-3xl font-bold mb-2 hero-gradient">AI Image Retouch</h2>
+                    <p className="text-zinc-400">Professional image processing for fashion products</p>
+                 </div>
+
+                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Upload Section */}
+                    <div className="glass-panel p-6 rounded-2xl">
+                       <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                          <ImageIcon size={20} className="text-indigo-500" />
+                          Upload Images
+                       </h3>
+
+                       {/* Multi-file Upload Area */}
+                       <div className="relative">
+                          <input
+                             type="file"
+                             multiple
+                             accept="image/png,image/jpeg,image/gif"
+                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                             onChange={(e) => {
+                                if (e.target.files && e.target.files.length > 0) {
+                                   const filesArray = Array.from(e.target.files).slice(0, 10);
+                                   setUploadedFiles(filesArray);
+                                   console.log('Files uploaded:', filesArray.length);
+                                }
+                             }}
+                          />
+                          <div className="border-2 border-dashed border-zinc-700 rounded-xl p-8 text-center hover:border-zinc-500 hover:bg-zinc-800/50 transition-all">
+                             <Upload size={48} className="mx-auto mb-4 text-zinc-500" />
+                             <p className="text-sm font-medium text-zinc-300 mb-1">
+                                {uploadedFiles.length > 0
+                                   ? `${uploadedFiles.length} file(s) selected`
+                                   : 'Click to upload or drag and drop'}
+                             </p>
+                             <p className="text-xs text-zinc-500">PNG, JPG, GIF up to 50MB</p>
+                          </div>
+                       </div>
+
+                       {/* Uploaded Files List */}
+                       {uploadedFiles.length > 0 && (
+                          <div className="mt-4 space-y-2">
+                             {uploadedFiles.map((file, index) => (
+                                <div key={index} className="flex items-center gap-2 text-xs bg-zinc-900 p-2 rounded">
+                                   <ImageIcon size={14} className="text-indigo-400" />
+                                   <span className="flex-1 truncate text-zinc-300">{file.name}</span>
+                                   <span className="text-zinc-500">{(file.size / 1024 / 1024).toFixed(2)} MB</span>
+                                </div>
+                             ))}
+                          </div>
+                       )}
+
+                       <div className="mt-4 text-xs text-zinc-500">
+                          <p>✓ Formats: PNG, JPG, GIF</p>
+                          <p>✓ Max size: 50MB per file</p>
+                          <p>✓ Max files: 10 per batch</p>
+                       </div>
+                    </div>
+
+                    {/* Processing Options */}
+                    <div className="glass-panel p-6 rounded-2xl">
+                       <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                          <SprayCan size={20} className="text-indigo-500" />
+                          Processing Mode
+                       </h3>
+                       <div className="space-y-3">
+                          {/* LUXURY PACKSHOT - MOVED TO TOP (Most popular mode) */}
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'packshot'
+                                   ? 'bg-amber-500/20 border-2 border-amber-500'
+                                   : 'bg-zinc-900 border border-zinc-800 hover:border-amber-500'
+                             }`}
+                             onClick={() => setSelectedMode('packshot')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Camera size={20} className="text-amber-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium group-hover:text-amber-400 transition-colors">Luxury Packshot</div>
+                                   <div className="text-xs text-zinc-500">Premium studio background with luxury retouch (RECOMMENDED)</div>
+                                </div>
+                                {selectedMode === 'packshot' && (
+                                   <Check size={20} className="text-amber-400" />
+                                )}
+                             </div>
+                          </button>
+
+                          {/* QUICK PICTURE MODEL GENERATOR - Auto enhance + generate model pictures */}
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'quick-model'
+                                   ? 'bg-gradient-to-r from-amber-500/30 to-orange-500/30 border-2 border-amber-400'
+                                   : 'bg-gradient-to-r from-amber-900/20 to-orange-900/20 border-2 border-amber-500/50 hover:border-amber-400'
+                             }`}
+                             onClick={() => setSelectedMode('quick-model')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Zap size={20} className="text-amber-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium text-amber-400 group-hover:text-amber-300 transition-colors flex items-center gap-2">
+                                      Quick Picture Model Generator
+                                      <span className="text-[10px] bg-amber-500/30 px-1.5 py-0.5 rounded">FAST</span>
+                                   </div>
+                                   <div className="text-xs text-zinc-400">Auto: Luxury Packshot + 3 Model Pictures (~70s per image)</div>
+                                </div>
+                                {selectedMode === 'quick-model' && (
+                                   <Check size={20} className="text-amber-400" />
+                                )}
+                             </div>
+                          </button>
+
+                          {/* DYNAMIC MODEL AND STUDIO - Colorful backgrounds + dynamic poses */}
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'dynamic-model-studio'
+                                   ? 'bg-gradient-to-r from-cyan-500/30 to-blue-500/30 border-2 border-cyan-400'
+                                   : 'bg-gradient-to-r from-cyan-900/20 to-blue-900/20 border-2 border-cyan-500/50 hover:border-cyan-400'
+                             }`}
+                             onClick={() => setSelectedMode('dynamic-model-studio')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Sparkles size={20} className="text-cyan-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium text-cyan-400 group-hover:text-cyan-300 transition-colors flex items-center gap-2">
+                                      Dynamic Model & Studio
+                                      <span className="text-[10px] bg-cyan-500/30 px-1.5 py-0.5 rounded">VIBRANT</span>
+                                   </div>
+                                   <div className="text-xs text-zinc-400">Colorful backgrounds, dynamic poses (step, block, seated)</div>
+                                </div>
+                                {selectedMode === 'dynamic-model-studio' && (
+                                   <Check size={20} className="text-cyan-400" />
+                                )}
+                             </div>
+                          </button>
+
+                          {/* ALLEGRO FLOW - 3 square images e-commerce layout */}
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'allegro'
+                                   ? 'bg-gradient-to-r from-emerald-500/30 to-green-500/30 border-2 border-emerald-400'
+                                   : 'bg-gradient-to-r from-emerald-900/20 to-green-900/20 border-2 border-emerald-500/50 hover:border-emerald-400'
+                             }`}
+                             onClick={() => setSelectedMode('allegro')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Package size={20} className="text-emerald-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium text-emerald-400 group-hover:text-emerald-300 transition-colors flex items-center gap-2">
+                                      ALLgro Flow
+                                      <span className="text-[10px] bg-emerald-500/30 px-1.5 py-0.5 rounded">E-COMMERCE</span>
+                                   </div>
+                                   <div className="text-xs text-zinc-400">3 square images: model + side view + top view (Allegro style)</div>
+                                </div>
+                                {selectedMode === 'allegro' && (
+                                   <Check size={20} className="text-emerald-400" />
+                                )}
+                             </div>
+                          </button>
+
+                          {/* ALLgro Output Info - Shown only when allegro mode is selected */}
+                          {selectedMode === 'allegro' && (
+                             <div className="ml-8 p-3 bg-emerald-900/20 border border-emerald-500/30 rounded-lg">
+                                <label className="block text-xs font-medium text-emerald-400 mb-2">
+                                   Output Format
+                                </label>
+                                <div className="flex items-center gap-3">
+                                   <div className="flex items-center gap-2">
+                                      <Package size={20} className="text-emerald-400" />
+                                      <span className="text-sm font-medium text-zinc-300">1 Composite Image</span>
+                                   </div>
+                                   <div className="flex-1">
+                                      <div className="text-xs text-zinc-400">
+                                         Square 1:1 split-screen layout with 3 views: Model legs (large) + Side profile (small) + Top-down (small)
+                                      </div>
+                                   </div>
+                                </div>
+                             </div>
+                          )}
+
+                          {/* BANNER GENERATOR */}
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'banner'
+                                   ? 'bg-gradient-to-r from-orange-500/30 to-red-500/30 border-2 border-orange-400'
+                                   : 'bg-gradient-to-r from-orange-900/20 to-red-900/20 border-2 border-orange-500/50 hover:border-orange-400'
+                             }`}
+                             onClick={() => setSelectedMode('banner')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Layout size={20} className="text-orange-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium text-orange-400 group-hover:text-orange-300 transition-colors flex items-center gap-2">
+                                      Banner Generator
+                                      <span className="text-[10px] bg-orange-500/30 px-1.5 py-0.5 rounded">MARKETING</span>
+                                   </div>
+                                   <div className="text-xs text-zinc-400">Create promotional banners with Polish text for Poland market</div>
+                                </div>
+                                {selectedMode === 'banner' && (
+                                   <Check size={20} className="text-orange-400" />
+                                )}
+                             </div>
+                          </button>
+
+                          {/* Banner Options - Shown only when banner mode is selected */}
+                          {selectedMode === 'banner' && (
+                             <div className="ml-8 p-4 bg-orange-900/20 border border-orange-500/30 rounded-lg space-y-3">
+                                <div>
+                                   <label className="block text-xs font-medium text-orange-400 mb-2">
+                                      Theme / Subject (Optional)
+                                   </label>
+                                   <input
+                                      type="text"
+                                      value={bannerTheme}
+                                      onChange={(e) => setBannerTheme(e.target.value)}
+                                      placeholder="e.g. Black Friday, New Collection, Sale 50%, Discount..."
+                                      className="w-full px-3 py-2 bg-zinc-800 border border-zinc-700 rounded text-sm text-zinc-300 placeholder-zinc-500 focus:border-orange-500 focus:outline-none"
+                                   />
+                                   <p className="text-xs text-zinc-500 mt-1">Leave empty for auto-suggestion based on upcoming events</p>
+                                </div>
+                                <div>
+                                   <label className="block text-xs font-medium text-orange-400 mb-2">
+                                      Banner Sizes (Select at least one)
+                                   </label>
+                                   <div className="space-y-2">
+                                      <label className="flex items-center gap-2 cursor-pointer group">
+                                         <input
+                                            type="checkbox"
+                                            checked={bannerSizes.size2000x1000}
+                                            onChange={(e) => setBannerSizes(prev => ({...prev, size2000x1000: e.target.checked}))}
+                                            className="w-4 h-4 rounded border-zinc-700 text-orange-500 focus:ring-orange-500"
+                                         />
+                                         <span className="text-sm text-zinc-300 group-hover:text-orange-400 transition-colors">2000×1000 (Landscape Banner)</span>
+                                      </label>
+                                      <label className="flex items-center gap-2 cursor-pointer group">
+                                         <input
+                                            type="checkbox"
+                                            checked={bannerSizes.size768x960}
+                                            onChange={(e) => setBannerSizes(prev => ({...prev, size768x960: e.target.checked}))}
+                                            className="w-4 h-4 rounded border-zinc-700 text-orange-500 focus:ring-orange-500"
+                                         />
+                                         <span className="text-sm text-zinc-300 group-hover:text-orange-400 transition-colors">768×960 (Portrait Banner)</span>
+                                      </label>
+                                   </div>
+                                </div>
+                                <div className="p-2 bg-orange-500/10 border border-orange-500/20 rounded text-xs text-zinc-400">
+                                   <strong className="text-orange-400">Note:</strong> You can upload product images or generate banners without images. AI will create 3 ideas and generate banners for your Polish clothing/shoes company.
+                                </div>
+                             </div>
+                          )}
+
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'shoe'
+                                   ? 'bg-purple-500/20 border-2 border-purple-500'
+                                   : 'bg-zinc-900 border border-zinc-800 hover:border-purple-500'
+                             }`}
+                             onClick={() => setSelectedMode('shoe')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Shirt size={20} className="text-purple-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium group-hover:text-purple-400 transition-colors">Shoe Retouch</div>
+                                   <div className="text-xs text-zinc-500">Specialized processing for footwear</div>
+                                </div>
+                                {selectedMode === 'shoe' && (
+                                   <Check size={20} className="text-purple-400" />
+                                )}
+                             </div>
+                          </button>
+
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'clothing'
+                                   ? 'bg-pink-500/20 border-2 border-pink-500'
+                                   : 'bg-zinc-900 border border-zinc-800 hover:border-pink-500'
+                             }`}
+                             onClick={() => setSelectedMode('clothing')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Layers size={20} className="text-pink-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium group-hover:text-pink-400 transition-colors">Clothing Processing</div>
+                                   <div className="text-xs text-zinc-500">Optimized for apparel and garments</div>
+                                </div>
+                                {selectedMode === 'clothing' && (
+                                   <Check size={20} className="text-pink-400" />
+                                )}
+                             </div>
+                          </button>
+
+                          <button
+                             className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                selectedMode === 'general'
+                                   ? 'bg-indigo-500/20 border-2 border-indigo-500'
+                                   : 'bg-zinc-900 border border-zinc-800 hover:border-indigo-500'
+                             }`}
+                             onClick={() => setSelectedMode('general')}
+                          >
+                             <div className="flex items-center gap-3">
+                                <Zap size={20} className="text-indigo-400" />
+                                <div className="flex-1">
+                                   <div className="font-medium group-hover:text-indigo-400 transition-colors">General Processing</div>
+                                   <div className="text-xs text-zinc-500">Standard enhancement for all product types</div>
+                                </div>
+                                {selectedMode === 'general' && (
+                                   <Check size={20} className="text-indigo-400" />
+                                )}
+                             </div>
+                          </button>
+                       </div>
+
+                       <Button
+                          className="w-full mt-6"
+                          icon={<SprayCan size={16} />}
+                          onClick={handleStartProcessing}
+                          disabled={isProcessing || !selectedMode || (selectedMode !== 'banner' && uploadedFiles.length === 0) || (selectedMode === 'banner' && !bannerSizes.size2000x1000 && !bannerSizes.size768x960)}
+                       >
+                          {isProcessing ? 'Processing...' : 'Start Processing'}
+                       </Button>
+
+                       {/* Cost Estimate */}
+                       {!isProcessing && selectedMode && (uploadedFiles.length > 0 || selectedMode === 'banner') && (
+                          <div className="mt-3 p-3 bg-zinc-900/50 border border-zinc-800 rounded-lg">
+                             <div className="flex items-center justify-between text-xs">
+                                <span className="text-zinc-400">Estimated API Cost</span>
+                                <span className="text-indigo-400 font-semibold">
+                                   ${estimateProcessingCost(uploadedFiles.length, selectedMode)}
+                                </span>
+                             </div>
+                             <div className="flex items-center justify-between text-xs mt-1">
+                                <span className="text-zinc-500">
+                                   {selectedMode === 'banner'
+                                      ? `Banner mode: ${(bannerSizes.size2000x1000 ? 1 : 0) + (bannerSizes.size768x960 ? 1 : 0)} banner(s)`
+                                      : `${uploadedFiles.length} image(s) × ${selectedMode} mode`
+                                   }
+                                </span>
+                                <span className="text-zinc-600">
+                                   ~{selectedMode === 'banner'
+                                      ? Math.round(((bannerSizes.size2000x1000 ? 1 : 0) + (bannerSizes.size768x960 ? 1 : 0)) * 30)
+                                      : Math.round(uploadedFiles.length * (
+                                         selectedMode === 'general' ? 15 :
+                                         selectedMode === 'shoe' ? 20 :
+                                         selectedMode === 'clothing' ? 25 :
+                                         selectedMode === 'packshot' ? 30 :
+                                         selectedMode === 'quick-model' ? 70 :
+                                         selectedMode === 'dynamic-model-studio' ? 70 :
+                                         selectedMode === 'allegro' ? 45 : 15
+                                      ))
+                                   }s
+                                </span>
+                             </div>
+                          </div>
+                       )}
+
+                       {/* Progress Indicator */}
+                       {processingProgress && (
+                          <div className="mt-4 space-y-2">
+                             <div className="flex items-center justify-between text-xs text-zinc-400">
+                                <span>Processing {processingProgress.current} of {processingProgress.total}</span>
+                                <span>{Math.round((processingProgress.current / processingProgress.total) * 100)}%</span>
+                             </div>
+                             <div className="w-full bg-zinc-800 rounded-full h-2 overflow-hidden">
+                                <div
+                                   className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-500 ease-out"
+                                   style={{ width: `${(processingProgress.current / processingProgress.total) * 100}%` }}
+                                />
+                             </div>
+                             {processingProgress.filename && (
+                                <p className="text-xs text-zinc-500 truncate">
+                                   <Sparkles size={12} className="inline mr-1 text-indigo-400" />
+                                   {processingProgress.filename}
+                                </p>
+                             )}
+                          </div>
+                       )}
+
+                       {/* File Count */}
+                       {!isProcessing && uploadedFiles.length > 0 && (
+                          <p className="text-xs text-zinc-500 mt-2 text-center">
+                             {uploadedFiles.length} file(s) ready to process
+                          </p>
+                       )}
+                    </div>
+                 </div>
+
+                 {/* Quick Upload Zone for Picture Model */}
+                 <div ref={quickUploadRef} className="mt-8 glass-panel p-6 rounded-2xl border-2 border-amber-500/30">
+                    <div className="flex items-center gap-2 mb-4">
+                       <Zap size={20} className="text-amber-400" />
+                       <h3 className="text-lg font-semibold">Quick Picture Model Generator</h3>
+                       <span className="text-xs bg-amber-500/20 px-2 py-1 rounded text-amber-400">FAST MODE</span>
+                    </div>
+                    <p className="text-sm text-zinc-400 mb-4">
+                       Upload a shoe packshot directly to generate 3 model pictures in ~40 seconds (parallel mode)
+                    </p>
+
+                    {!quickUploadFile ? (
+                       // Upload Zone
+                       <FileUploader
+                          onFilesSelected={handleQuickUpload}
+                          maxFiles={1}
+                          acceptedFileTypes={['image/png', 'image/jpeg', 'image/jpg', 'image/webp']}
+                       />
+                    ) : (
+                       // Preview & Generate
+                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {/* Preview */}
+                          <div className="relative group">
+                             <img
+                                src={quickUploadPreview!}
+                                alt="Quick Upload Preview"
+                                className="w-full h-64 object-contain rounded-lg border border-amber-500/50 bg-zinc-900"
+                             />
+                             <button
+                                onClick={handleClearQuickUpload}
+                                className="absolute top-2 right-2 p-2 bg-red-500/80 hover:bg-red-500 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+                                title="Remove"
+                             >
+                                <Trash2 size={16} />
+                             </button>
+                          </div>
+
+                          {/* Info & Generate */}
+                          <div className="flex flex-col justify-center space-y-4">
+                             <div className="space-y-2">
+                                <div className="flex items-center gap-2 text-sm">
+                                   <Check size={16} className="text-green-400" />
+                                   <span className="text-zinc-300">File: {quickUploadFile.name}</span>
+                                </div>
+                                <div className="flex items-center gap-2 text-sm">
+                                   <Check size={16} className="text-green-400" />
+                                   <span className="text-zinc-300">Size: {(quickUploadFile.size / 1024 / 1024).toFixed(2)}MB</span>
+                                </div>
+                                <div className="flex items-center gap-2 text-sm">
+                                   <Zap size={16} className="text-amber-400" />
+                                   <span className="text-zinc-300">Ready to generate 3 model pictures</span>
+                                </div>
+                             </div>
+
+                             <div className="p-4 bg-amber-500/10 rounded-lg border border-amber-500/30">
+                                <p className="text-xs text-amber-400 font-medium mb-1">Parallel Generation Mode</p>
+                                <p className="text-xs text-zinc-400">• 3 images generated simultaneously</p>
+                                <p className="text-xs text-zinc-400">• ~40 seconds total processing time</p>
+                                <p className="text-xs text-zinc-400">• $0.41 estimated cost</p>
+                             </div>
+
+                             <Button
+                                className="w-full bg-amber-500 hover:bg-amber-600 border-amber-500"
+                                icon={<Sparkles size={16} />}
+                                onClick={handleQuickGenerate}
+                                disabled={modelPictureJobs.some(job => job.status !== 'completed' && job.status !== 'error')}
+                             >
+                                {modelPictureJobs.some(job => job.status !== 'completed' && job.status !== 'error')
+                                   ? 'Processing...'
+                                   : 'Generate 3 Model Pictures'}
+                             </Button>
+                          </div>
+                       </div>
+                    )}
+                 </div>
+
+                 {/* Results Section */}
+                 <div className="mt-8 glass-panel p-6 rounded-2xl">
+                    <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                       <Download size={20} className="text-indigo-500" />
+                       Processed Results
+                       {processedResults.length > 0 && (
+                          <span className="text-xs bg-indigo-500/20 px-2 py-1 rounded text-indigo-400">
+                             {processedResults.length} result(s)
+                          </span>
+                       )}
+                    </h3>
+
+                    {processedResults.length === 0 ? (
+                       <div className="py-20 text-center">
+                          <ImageIcon size={48} className="mx-auto mb-4 text-zinc-700" />
+                          <h3 className="text-lg font-medium text-zinc-300">No processed images yet</h3>
+                          <p className="text-zinc-500">Upload images and start processing to see results here</p>
+                       </div>
+                    ) : (
+                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {processedResults.map((result) => (
+                             <div key={result.id} className="glass-panel p-4 rounded-xl">
+                                <div className="grid grid-cols-2 gap-2 mb-3">
+                                   {/* Before */}
+                                   <div>
+                                      <p className="text-xs text-zinc-500 mb-1 flex items-center gap-1">
+                                         <ImageIcon size={12} /> Before
+                                      </p>
+                                      <img
+                                         src={result.original_url}
+                                         alt="Original"
+                                         className="w-full h-40 object-cover rounded-lg border border-zinc-800 cursor-pointer hover:border-zinc-600 transition-all"
+                                         onDoubleClick={() => setZoomedImage({ url: result.original_url, type: 'before', result })}
+                                         title="Double click to zoom"
+                                      />
+                                   </div>
+                                   {/* After */}
+                                   <div>
+                                      <p className="text-xs text-zinc-500 mb-1 flex items-center gap-1">
+                                         <Sparkles size={12} /> After
+                                      </p>
+                                      <img
+                                         src={result.processed_url}
+                                         alt="Processed"
+                                         className="w-full h-40 object-cover rounded-lg border border-indigo-500 cursor-pointer hover:border-indigo-400 transition-all"
+                                         onDoubleClick={() => setZoomedImage({ url: result.processed_url, type: 'after', result })}
+                                         title="Double click to zoom"
+                                      />
+                                   </div>
+                                </div>
+                                <div className="flex items-center justify-between text-xs text-zinc-500 mb-2">
+                                   <span className="flex items-center gap-1">
+                                      {result.mode === 'general' && <Zap size={12} className="text-indigo-400" />}
+                                      {result.mode === 'shoe' && <Shirt size={12} className="text-purple-400" />}
+                                      {result.mode === 'clothing' && <Layers size={12} className="text-pink-400" />}
+                                      {result.mode === 'packshot' && <Camera size={12} className="text-amber-400" />}
+                                      {result.mode} mode
+                                   </span>
+                                </div>
+                                <div className="flex gap-1.5">
+                                  <Button
+                                     variant="outline"
+                                     size="sm"
+                                     className="text-xs px-2"
+                                     icon={<Download size={12} />}
+                                     onClick={() => {
+                                        const link = document.createElement('a');
+                                        link.href = result.processed_url;
+                                        link.download = `retouch_${result.mode}_${result.id}.png`;
+                                        link.click();
+                                     }}
+                                  >
+                                     Download
+                                  </Button>
+                                  {result.mode === 'packshot' && (
+                                     <>
+                                        <Button
+                                           variant="primary"
+                                           size="sm"
+                                           className="flex-1 text-xs bg-amber-500 hover:bg-amber-600 border-amber-500"
+                                           icon={<Sparkles size={12} />}
+                                           onClick={() => handleCreatePictureModel(result)}
+                                           disabled={modelPictureJobs.some(job => job.packshot_id === result.id && job.status !== 'completed' && job.status !== 'error')}
+                                        >
+                                           {modelPictureJobs.some(job => job.packshot_id === result.id && job.status !== 'completed' && job.status !== 'error')
+                                              ? 'Processing...'
+                                              : 'Picture'}
+                                        </Button>
+                                        <Button
+                                           variant="primary"
+                                           size="sm"
+                                           className="flex-1 text-xs bg-emerald-500 hover:bg-emerald-600 border-emerald-500"
+                                           icon={<Package size={12} />}
+                                           onClick={() => handleCreateAllegroModel(result)}
+                                           disabled={modelPictureJobs.some(job => job.packshot_id === result.id && job.status !== 'completed' && job.status !== 'error')}
+                                        >
+                                           {modelPictureJobs.some(job => job.packshot_id === result.id && job.status !== 'completed' && job.status !== 'error')
+                                              ? 'Processing...'
+                                              : 'Allegro'}
+                                        </Button>
+                                     </>
+                                  )}
+                               </div>
+                             </div>
+                          ))}
+                       </div>
+                    )}
+                 </div>
+
+                 {/* Picture Model Jobs Progress */}
+                 {modelPictureJobs.filter(job => job.status !== 'completed').length > 0 && (
+                    <div className="mt-8">
+                       <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                          <Cpu size={20} className="text-amber-400" />
+                          Picture Model Jobs
+                       </h3>
+                       <div className="space-y-4">
+                          {modelPictureJobs
+                             .filter(job => job.status !== 'completed')
+                             .map(job => {
+                                const packshot = processedResults.find(r => r.id === job.packshot_id);
+                                return (
+                                   <div key={job.id} className="glass-panel p-4 rounded-xl">
+                                      <div className="flex items-start gap-4">
+                                         {/* Packshot thumbnail */}
+                                         {packshot && (
+                                            <img
+                                               src={packshot.processed_url}
+                                               alt="Packshot"
+                                               className="w-16 h-16 object-cover rounded-lg border border-zinc-800"
+                                            />
+                                         )}
+
+                                         {/* Progress info */}
+                                         <div className="flex-1">
+                                            <div className="flex items-center justify-between mb-2">
+                                               <span className="font-medium text-sm">
+                                                  {packshot?.filename || 'Unknown file'}
+                                               </span>
+                                               <span className="text-xs text-zinc-500">
+                                                  {job.progress.current}/{job.progress.total}
+                                               </span>
+                                            </div>
+
+                                            {/* Progress bar */}
+                                            <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden mb-2">
+                                               <div
+                                                  className="h-full bg-amber-500 transition-all duration-300"
+                                                  style={{ width: `${(job.progress.current / job.progress.total) * 100}%` }}
+                                               />
+                                            </div>
+
+                                            {/* Status text */}
+                                            <p className="text-xs text-zinc-400">
+                                               {job.status === 'error' ? (
+                                                  <span className="text-red-400">Error: {job.error}</span>
+                                               ) : (
+                                                  job.progress.step
+                                               )}
+                                            </p>
+                                         </div>
+                                      </div>
+                                   </div>
+                                );
+                             })}
+                       </div>
+                    </div>
+                 )}
+
+                 {/* Model Picture Gallery */}
+                 {modelPictureResults.length > 0 && (
+                    <div className="mt-8">
+                       <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                          <Camera size={20} className="text-amber-400" />
+                          Model Picture Gallery
+                       </h3>
+
+                       {/* Group by packshot */}
+                       {Array.from(new Set(modelPictureResults.map(r => r.packshot_id))).map(packshotId => {
+                          const packshot = processedResults.find(r => r.id === packshotId);
+                          const modelPictures = modelPictureResults.filter(r => r.packshot_id === packshotId);
+
+                          return (
+                             <div key={packshotId} className="mb-8 glass-panel p-6 rounded-xl">
+                                {/* Packshot reference */}
+                                <div className="flex items-center gap-4 mb-4 pb-4 border-b border-zinc-800">
+                                   {packshot && (
+                                      <>
+                                         <img
+                                            src={packshot.processed_url}
+                                            alt="Original Packshot"
+                                            className="w-20 h-20 object-cover rounded-lg border border-amber-500"
+                                         />
+                                         <div>
+                                            <p className="text-sm font-medium text-amber-400">Original Packshot</p>
+                                            <p className="text-xs text-zinc-500">{packshot.filename}</p>
+                                         </div>
+                                      </>
+                                   )}
+                                </div>
+
+                                {/* Model pictures grid */}
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                   {modelPictures.map((modelResult, index) => (
+                                      <div key={modelResult.id} className="group relative">
+                                         {/* Image or Error State */}
+                                         <div className="relative">
+                                            {modelResult.error ? (
+                                               // Error State
+                                               <div className="w-full h-64 flex flex-col items-center justify-center rounded-lg border-2 border-red-500/50 bg-red-500/5 p-4">
+                                                  <X size={48} className="text-red-400 mb-3" />
+                                                  <p className="text-sm font-medium text-red-400 mb-2">Generation Failed</p>
+                                                  <p className="text-xs text-zinc-400 text-center mb-4">{modelResult.error}</p>
+                                                  <Button
+                                                     variant="outline"
+                                                     size="sm"
+                                                     className="border-red-500/50 hover:border-red-500 hover:bg-red-500/10 text-red-400"
+                                                     icon={<Repeat size={14} />}
+                                                     onClick={() => {
+                                                        setSelectedPromptForEdit({ result: modelResult, packshot: packshot! });
+                                                        setShowPromptEditor(true);
+                                                     }}
+                                                  >
+                                                     Retry Generation
+                                                  </Button>
+                                               </div>
+                                            ) : (
+                                               // Success State
+                                               <>
+                                                  <img
+                                                     src={modelResult.image_url}
+                                                     alt={`${modelResult.prompt.pose} pose`}
+                                                     className="w-full h-64 object-cover rounded-lg border border-zinc-800 group-hover:border-amber-500 transition-all cursor-pointer"
+                                                     onClick={() => setZoomedModelPicture({ result: modelResult, index })}
+                                                     title="Click to view full size"
+                                                  />
+                                                  {/* Pose badge */}
+                                                  <div className="absolute top-2 left-2 bg-black/80 px-2 py-1 rounded text-xs font-medium text-amber-400">
+                                                     {modelResult.prompt.pose}
+                                                  </div>
+                                               </>
+                                            )}
+                                         </div>
+
+                                         {/* Description */}
+                                         <p className="text-xs text-zinc-400 mt-2 mb-2">
+                                            {modelResult.prompt.description}
+                                         </p>
+
+                                         {/* Actions - Only show if no error */}
+                                         {!modelResult.error && (
+                                            <div className="flex gap-2">
+                                               <Button
+                                                  variant="outline"
+                                                  size="sm"
+                                                  className="flex-1 text-xs"
+                                                  icon={<Download size={12} />}
+                                                  onClick={() => downloadModelPicture(modelResult, index)}
+                                               >
+                                                  Download
+                                               </Button>
+                                               <Button
+                                                  variant="outline"
+                                                  size="sm"
+                                                  className="flex-1 text-xs border-amber-500/50 hover:border-amber-500 hover:bg-amber-500/10"
+                                                  icon={<Repeat size={12} />}
+                                                  onClick={() => {
+                                                     setSelectedPromptForEdit({ result: modelResult, packshot: packshot! });
+                                                     setShowPromptEditor(true);
+                                                  }}
+                                               >
+                                                  Edit Prompt
+                                               </Button>
+                                            </div>
+                                         )}
+                                      </div>
+                                   ))}
+                                </div>
+                             </div>
+                          );
+                       })}
+                    </div>
+                 )}
+
+                 {/* Banner Results Gallery */}
+                 {bannerResults.length > 0 && (
+                    <div className="mt-8">
+                       <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                          <Layout size={20} className="text-orange-400" />
+                          Generated Banners
+                       </h3>
+
+                       {/* Banner Ideas Summary */}
+                       {bannerIdeas.length > 0 && (
+                          <div className="mb-6 glass-panel p-6 rounded-xl">
+                             <h4 className="text-sm font-semibold mb-3 text-orange-400 flex items-center gap-2">
+                                <Sparkles size={16} />
+                                3 Creative Ideas Generated
+                             </h4>
+                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                {bannerIdeas.map((idea, index) => (
+                                   <div key={index} className="bg-zinc-900/50 border border-zinc-800 rounded-lg p-4">
+                                      <div className="flex items-start gap-2 mb-2">
+                                         <div className="w-6 h-6 rounded-full bg-orange-500/20 flex items-center justify-center text-orange-400 text-xs font-bold">
+                                            {index + 1}
+                                         </div>
+                                         <div className="flex-1">
+                                            <h5 className="text-sm font-medium text-zinc-200 mb-1">{idea.title}</h5>
+                                            <p className="text-xs text-zinc-400 mb-2">{idea.theme}</p>
+                                         </div>
+                                      </div>
+                                      <p className="text-xs text-zinc-500 mb-3">{idea.description}</p>
+                                      <div className="flex items-center gap-2">
+                                         <div className="text-xs bg-orange-500/20 text-orange-400 px-2 py-1 rounded">
+                                            {idea.text_on_banner}
+                                         </div>
+                                         <div className="text-xs text-zinc-600">
+                                            {idea.text_position}
+                                         </div>
+                                      </div>
+                                   </div>
+                                ))}
+                             </div>
+                          </div>
+                       )}
+
+                       {/* Generated Banners Grid */}
+                       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                          {bannerResults.map((banner, index) => (
+                             <div key={index} className="glass-panel p-6 rounded-xl">
+                                <div className="flex items-center justify-between mb-4">
+                                   <div>
+                                      <h4 className="text-sm font-semibold text-orange-400">{banner.idea.title}</h4>
+                                      <p className="text-xs text-zinc-500">{banner.size} pixels</p>
+                                   </div>
+                                   <div className="text-xs bg-zinc-800 px-2 py-1 rounded">
+                                      {banner.size === '2000x1000' ? 'Landscape' : 'Portrait'}
+                                   </div>
+                                </div>
+
+                                {/* Banner Image */}
+                                <div className="relative group mb-4">
+                                   <img
+                                      src={banner.image_url}
+                                      alt={banner.idea.title}
+                                      className="w-full h-auto rounded-lg border border-zinc-800 group-hover:border-orange-500 transition-all cursor-pointer"
+                                      onClick={() => window.open(banner.image_url, '_blank')}
+                                      title="Click to view full size"
+                                   />
+                                   {/* Polish Text Badge */}
+                                   <div className="absolute top-2 left-2 bg-black/80 px-3 py-1.5 rounded text-xs font-medium text-orange-400 flex items-center gap-2">
+                                      <Globe size={12} />
+                                      {banner.idea.text_on_banner}
+                                   </div>
+                                </div>
+
+                                {/* Banner Details */}
+                                <div className="mb-4 p-3 bg-zinc-900/50 border border-zinc-800 rounded-lg">
+                                   <p className="text-xs text-zinc-400 mb-2"><strong className="text-zinc-300">Theme:</strong> {banner.idea.theme}</p>
+                                   <p className="text-xs text-zinc-400"><strong className="text-zinc-300">Description:</strong> {banner.idea.description}</p>
+                                </div>
+
+                                {/* Actions */}
+                                <div className="flex gap-2">
+                                   <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="flex-1 text-xs"
+                                      icon={<Download size={12} />}
+                                      onClick={() => {
+                                         const link = document.createElement('a');
+                                         link.href = banner.image_url;
+                                         link.download = `banner_${banner.size}_${banner.idea.theme.toLowerCase().replace(/\s+/g, '_')}.jpg`;
+                                         link.click();
+                                      }}
+                                   >
+                                      Download {banner.size}
+                                   </Button>
+                                   <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="text-xs border-orange-500/50 hover:border-orange-500 hover:bg-orange-500/10"
+                                      icon={<Maximize size={12} />}
+                                      onClick={() => window.open(banner.image_url, '_blank')}
+                                   >
+                                      View Full Size
+                                   </Button>
+                                </div>
+                             </div>
+                          ))}
+                       </div>
+                    </div>
+                 )}
+
+                 {/* Features Info */}
+                 <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="glass-panel p-4 rounded-xl">
+                       <div className="flex items-center gap-3 mb-2">
+                          <div className="w-10 h-10 rounded-lg bg-indigo-500/10 flex items-center justify-center">
+                             <Zap size={20} className="text-indigo-400" />
+                          </div>
+                          <h4 className="font-semibold">Auto Enhancement</h4>
+                       </div>
+                       <p className="text-sm text-zinc-500">AI-powered brightness, contrast and color correction</p>
+                    </div>
+
+                    <div className="glass-panel p-4 rounded-xl">
+                       <div className="flex items-center gap-3 mb-2">
+                          <div className="w-10 h-10 rounded-lg bg-purple-500/10 flex items-center justify-center">
+                             <Sparkles size={20} className="text-purple-400" />
+                          </div>
+                          <h4 className="font-semibold">Texture Enhancement</h4>
+                       </div>
+                       <p className="text-sm text-zinc-500">Highlight material details and surface textures</p>
+                    </div>
+
+                    <div className="glass-panel p-4 rounded-xl">
+                       <div className="flex items-center gap-3 mb-2">
+                          <div className="w-10 h-10 rounded-lg bg-pink-500/10 flex items-center justify-center">
+                             <Scan size={20} className="text-pink-400" />
+                          </div>
+                          <h4 className="font-semibold">Product Cleanup</h4>
+                       </div>
+                       <p className="text-sm text-zinc-500">Remove blemishes, wrinkles and imperfections</p>
+                    </div>
                  </div>
               </div>
            )}

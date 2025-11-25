@@ -29,9 +29,49 @@ export interface GeneratedMockup {
   productId?: string;
 }
 
-export type AppView = 'dashboard' | 'assets' | 'studio' | 'gallery' | 'try-on';
+export type AppView = 'dashboard' | 'assets' | 'studio' | 'gallery' | 'try-on' | 'retouch';
 
 export interface LoadingState {
   isGenerating: boolean;
   message: string;
+}
+
+export interface ProcessedResult {
+  id: string;
+  original_url: string;
+  processed_url: string;
+  mode: 'general' | 'shoe' | 'clothing' | 'packshot';
+  filename: string;
+  timestamp: string;
+}
+
+export interface PicturePrompt {
+  pose: 'standing' | 'seated' | 'walking';
+  description: string;
+  prompt: string;
+}
+
+export interface ModelPictureResult {
+  id: string;
+  packshot_id: string;
+  prompt: PicturePrompt;
+  image_url: string;
+  created_at: string;
+  isEditable: boolean;
+  error?: string; // Error message if generation failed
+  original_filename?: string; // Original uploaded filename for download naming
+}
+
+export interface ModelPictureJob {
+  id: string;
+  packshot_id: string;
+  status: 'generating_prompts' | 'generating_images' | 'completed' | 'error';
+  progress: {
+    current: number;
+    total: number;
+    step: string;
+  };
+  prompts?: PicturePrompt[];
+  results?: ModelPictureResult[];
+  error?: string;
 }

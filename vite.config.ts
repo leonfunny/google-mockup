@@ -5,9 +5,17 @@ import react from '@vitejs/plugin-react';
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, '.', '');
     return {
+      base: '/google-mockup/',
       server: {
-        port: 3000,
+        port: 3001,
         host: '0.0.0.0',
+        strictPort: true,
+      },
+      preview: {
+        port: 3001,
+        host: true,
+        strictPort: true,
+        allowedHosts: ['rftools.royalfashion.pl', 'localhost', '94.152.214.117'],
       },
       plugins: [react()],
       define: {
