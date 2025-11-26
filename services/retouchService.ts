@@ -222,6 +222,12 @@ Output ONLY the enhanced clothing image.`,
 
   packshot: `You are a professional luxury product photographer specializing in premium e-commerce packshots. Transform this shoe image into a high-end catalog-quality product photo.
 
+⚠️ CRITICAL - PRESERVE ORIGINAL SHOE:
+- DO NOT change the shoe design, shape, proportions, or silhouette
+- DO NOT add or remove any elements from the shoe
+- DO NOT change the shoe color or material appearance significantly
+- The output shoe must look IDENTICAL to the input shoe - only cleaner and better lit
+
 BACKGROUND REPLACEMENT:
 Replace the background with a clean white professional studio backdrop.
 Lighting must be soft and diffused. The background should not be a flat uniform white —
@@ -314,7 +320,7 @@ export const enhanceImage = async (
   mode: 'general' | 'shoe' | 'clothing' | 'packshot'
 ): Promise<string> => {
   try {
-    const model = 'gemini-3-pro-image-preview';
+    const model = 'gemini-2.5-flash-image';
 
     // Resize and compress image before sending to Gemini API
     console.log('Compressing image before enhancement...');
@@ -444,7 +450,7 @@ export const enhanceImageBatchParallel = async (
       throw new Error('No files provided');
     }
 
-    const model = 'gemini-3-pro-image-preview';
+    const model = 'gemini-2.5-flash-image';
     const prompt = ENHANCEMENT_PROMPTS[mode];
 
     console.log(`Preparing ${files.length} parallel requests with 3 API keys...`);
@@ -538,7 +544,7 @@ export const enhanceImageBatchParallel = async (
         }
       } else {
         // Request failed - use original as fallback
-        console.error(`Failed to process ${file.name}:`, result.error);
+        console.error(`Failed to process ${file.name}:`, result.error, 'Details:', result.details);
         results.push({
           original_url,
           processed_url: original_url, // Fallback to original

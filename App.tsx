@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
 */
 import React, { useState, useEffect, useRef } from 'react';
-import { Layout, Box, Image as ImageIcon, Wand2, Layers, Plus, Trash2, Download, History, Sparkles, Shirt, Move, Maximize, RotateCcw, Zap, Cpu, ArrowRight, Globe, Scan, Camera, Aperture, Repeat, SprayCan, Triangle, Package, Menu, X, Check, MousePointer2, Upload, Loader2 } from 'lucide-react';
+import { Layout, Box, Image as ImageIcon, Wand2, Layers, Plus, Trash2, Download, History, Sparkles, Shirt, Move, Maximize, RotateCcw, Zap, Cpu, ArrowRight, Globe, Scan, Camera, Aperture, Repeat, SprayCan, Triangle, Package, Menu, X, Check, MousePointer2, Upload, Loader2, User, Edit3 } from 'lucide-react';
 import { Button } from './components/Button';
 import { FileUploader } from './components/FileUploader';
 import { generateMockup, generateAsset, generateRealtimeComposite } from './services/geminiService';
 import { enhanceImageBatch, enhanceImageBatchParallelChunked } from './services/retouchService';
 import { createPictureModelComplete, createPictureModelCompleteParallel, generateModelPicture, createAllegroImagesParallel, createAllegroCompositeImage, generateBannerIdeas, generateBannerImages, type BannerIdea } from './services/modelPictureService';
-import { Asset, GeneratedMockup, AppView, LoadingState, PlacedLayer, ProcessedResult, PicturePrompt, ModelPictureResult, ModelPictureJob } from './types';
-import { useApiKey } from './hooks/useApiKey';
+import { Asset, GeneratedMockup, AppView, LoadingState, PlacedLayer, ProcessedResult, PicturePrompt, ModelPictureResult, ModelPictureJob } from './core/types';
+import { useApiKey } from './core/hooks/useApiKey';
 import ApiKeyDialog from './components/ApiKeyDialog';
+import { initializeModes, modeRegistry } from './modules';
 
 // --- Intro Animation Component ---
 
@@ -394,7 +395,8 @@ export default function App() {
 
   // Retouch Tab State
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
-  const [selectedMode, setSelectedMode] = useState<'general' | 'shoe' | 'clothing' | 'packshot' | 'quick-model' | 'dynamic-model-studio' | 'allegro' | 'banner' | null>(null);
+  const [selectedMode, setSelectedMode] = useState<string | null>(null); // Changed to string for dynamic modes
+  const [modeOptions, setModeOptions] = useState<Record<string, any>>({}); // Store mode-specific options
   const [isProcessing, setIsProcessing] = useState(false);
   const [processedResults, setProcessedResults] = useState<ProcessedResult[]>([]);
   const [zoomedImage, setZoomedImage] = useState<{ url: string; type: 'before' | 'after'; result: ProcessedResult } | null>(null);
@@ -421,11 +423,36 @@ export default function App() {
   const [quickUploadFile, setQuickUploadFile] = useState<File | null>(null);
   const [quickUploadPreview, setQuickUploadPreview] = useState<string | null>(null);
 
-  // ALLgro Flow State
-  const [allegroOutputCount, setAllegroOutputCount] = useState<number>(1); // Always 1 composite image (fixed)
-
   // Ref for Quick Upload Zone (for scroll navigation)
   const quickUploadRef = useRef<HTMLDivElement>(null);
+
+  // ============================================
+  // AUTO RETOUCH STATE
+  // ============================================
+  const [autoRetouchFiles, setAutoRetouchFiles] = useState<File[]>([]);
+  const [autoRetouchPreviews, setAutoRetouchPreviews] = useState<string[]>([]);
+  const [selectedMasterIndex, setSelectedMasterIndex] = useState<number>(0);
+  const [autoRetouchProcessing, setAutoRetouchProcessing] = useState(false);
+  const [autoRetouchProgress, setAutoRetouchProgress] = useState<{
+    step: 'idle' | 'packshot' | 'quick-model' | 'allegro' | 'done';
+    current: number;
+    total: number;
+    detail: string;
+  }>({ step: 'idle', current: 0, total: 0, detail: '' });
+
+  // Auto Retouch Results
+  const [autoPackshotResults, setAutoPackshotResults] = useState<ProcessedResult[]>([]);
+  const [autoQuickModelResults, setAutoQuickModelResults] = useState<ModelPictureResult[]>([]);
+  const [autoAllegroResult, setAutoAllegroResult] = useState<{ prompt: string; image_url: string } | null>(null);
+
+  // Auto Retouch Edit/Regenerate State
+  const [autoEditingPrompt, setAutoEditingPrompt] = useState<{
+    type: 'quick-model' | 'allegro';
+    index?: number;
+    prompt: string;
+    imageUrl: string;
+  } | null>(null);
+  const [autoRegenerating, setAutoRegenerating] = useState(false);
 
   // Cleanup Object URLs on unmount (Fix memory leak)
   useEffect(() => {
@@ -451,11 +478,24 @@ export default function App() {
       if (quickUploadPreview) {
         URL.revokeObjectURL(quickUploadPreview);
       }
+
+      // Cleanup auto retouch previews
+      autoRetouchPreviews.forEach(url => {
+        if (url.startsWith('blob:')) {
+          URL.revokeObjectURL(url);
+        }
+      });
     };
-  }, [modelPictureResults, processedResults, quickUploadPreview]);
+  }, [modelPictureResults, processedResults, quickUploadPreview, autoRetouchPreviews]);
 
   // API Key Management
   const { showApiKeyDialog, setShowApiKeyDialog, validateApiKey, handleApiKeyDialogContinue } = useApiKey();
+
+  // Initialize all processing modes on startup
+  useEffect(() => {
+    initializeModes();
+    console.log('✅ Modes initialized:', modeRegistry.getAllIds());
+  }, []);
 
   // API Error Handling Logic
   const handleApiError = (error: any) => {
@@ -541,11 +581,11 @@ export default function App() {
     };
   }, [processedResults]);
 
-  // Cost estimation function
-  const estimateProcessingCost = (fileCount: number, mode: 'general' | 'shoe' | 'clothing' | 'packshot' | 'quick-model' | 'dynamic-model-studio' | 'allegro' | 'banner' | null): string => {
+  // Cost estimation function - now uses registry for modular modes
+  const estimateProcessingCost = (fileCount: number, mode: string | null): string => {
     if (!mode) return '0.00';
 
-    // For banner mode, cost is per banner generation (not per image)
+    // For banner mode (not yet modularized), use legacy calculation
     if (mode === 'banner') {
       const selectedBannerCount = (bannerSizes.size2000x1000 ? 1 : 0) + (bannerSizes.size768x960 ? 1 : 0);
       if (selectedBannerCount === 0) return '0.00';
@@ -554,21 +594,29 @@ export default function App() {
       return bannerCost.toFixed(2);
     }
 
-    if (fileCount === 0) return '0.00';
+    // Try to get mode from registry (modular modes)
+    const modeInstance = modeRegistry.get(mode);
+    if (modeInstance) {
+      const options = modeOptions[mode] || {};
+      const cost = modeInstance.estimateCost(fileCount, options);
+      return cost.toFixed(2);
+    }
 
-    // Estimated cost per image based on mode complexity
+    // Fallback for legacy modes (shouldn't reach here if all modes are modularized)
+    if (fileCount === 0) return '0.00';
     const baseCost = {
-      general: 0.04,                // $0.04 per image
-      shoe: 0.06,                   // $0.06 per image (more complex prompts)
-      clothing: 0.08,               // $0.08 per image (most complex prompts)
-      packshot: 0.10,               // $0.10 per image (luxury packshot with background replacement)
-      'quick-model': 0.51,          // $0.51 per image (packshot $0.10 + model generation $0.41)
-      'dynamic-model-studio': 0.51, // $0.51 per image (packshot $0.10 + dynamic model generation $0.41)
-      'allegro': 0.37,              // $0.37 per image (prompt generation $0.01 + 3 images $0.36)
-      'banner': 0                   // Handled above
+      general: 0.04,
+      shoe: 0.06,
+      clothing: 0.08,
+      packshot: 0.10,
+      'quick-model': 0.51,
+      'dynamic-model-studio': 0.51,
+      'allegro': 0.37,
+      'banner': 0
     };
 
-    const totalCost = baseCost[mode] * fileCount;
+    const cost = baseCost[mode as keyof typeof baseCost] || 0;
+    const totalCost = cost * fileCount;
     return totalCost.toFixed(2);
   };
 
@@ -763,7 +811,7 @@ export default function App() {
     setProcessingProgress({ current: 0, total: uploadedFiles.length, filename: '' });
 
     try {
-      // SPECIAL HANDLING for Banner Generator
+      // LEGACY: Banner mode (not yet modularized)
       if (selectedMode === 'banner') {
         setProcessingProgress(null); // Clear progress
 
@@ -842,250 +890,43 @@ export default function App() {
         return; // Exit early for banner mode
       }
 
-      // SPECIAL HANDLING for ALLgro Flow - skip enhancement, go directly to image generation
-      if (selectedMode === 'allegro') {
-        setProcessingProgress(null); // Clear progress
+      // MODULAR MODES: Delegate to mode.processFiles()
+      const mode = modeRegistry.get(selectedMode);
 
-        const imageDescriptions = allegroOutputCount === 1
-          ? '1 composite image (all 3 views in one layout)'
-          : allegroOutputCount === 2
-          ? '2 square images:\n  1. Model legs wearing shoes\n  2. Side profile view'
-          : '3 square images:\n  1. Model legs wearing shoes\n  2. Side profile view\n  3. Top-down bird\'s-eye view';
-
-        const costPerImage = allegroOutputCount === 1 ? 0.13 : allegroOutputCount === 2 ? 0.25 : 0.37;
-
-        const confirmGeneration = window.confirm(
-          `ALLgro Flow - E-Commerce Layout Generation\n\n` +
-          `• ${uploadedFiles.length} shoe image(s) selected\n` +
-          `• Output: ${imageDescriptions}\n\n` +
-          `Estimated time: ~${uploadedFiles.length * 35}s (parallel mode)\n` +
-          `Estimated cost: $${(uploadedFiles.length * costPerImage).toFixed(2)}\n\n` +
-          `Continue?`
-        );
-
-        if (confirmGeneration) {
-          // Generate Allegro images for each shoe
-          for (let i = 0; i < uploadedFiles.length; i++) {
-            const shoeFile = uploadedFiles[i];
-
-            // Create job ID outside try block so it's accessible in catch block
-            const jobId = `allegro_${Date.now()}_${i}`;
-
-            try {
-              // Create job
-              const job: ModelPictureJob = {
-                id: jobId,
-                packshot_id: `allegro_${i}`,
-                status: 'generating_prompts',
-                progress: {
-                  current: 0,
-                  total: 4,
-                  step: `Processing ${i + 1} of ${uploadedFiles.length}: Generating ALLgro prompts...`
-                }
-              };
-
-              setModelPictureJobs(prev => [...prev, job]);
-
-              // Generate Allegro composite image (single split-screen image)
-              const allegroResult = await createAllegroCompositeImage(
-                shoeFile,
-                (step, current, total, detail) => {
-                  setModelPictureJobs(prev => prev.map(j =>
-                    j.id === jobId
-                      ? {
-                        ...j,
-                        status: step === 'prompts' ? 'generating_prompts' : 'generating_images',
-                        progress: {
-                          current: step === 'prompts' ? 1 : 2,
-                          total: 2,
-                          step: step === 'prompts'
-                            ? `Processing ${i + 1} of ${uploadedFiles.length}: Generating composite prompt...`
-                            : `Processing ${i + 1} of ${uploadedFiles.length}: Generating composite image...`
-                        }
-                      }
-                      : j
-                  ));
-                }
-              );
-
-              // Store result (single composite image)
-              const newResults: ModelPictureResult[] = [{
-                id: `allegro_result_${Date.now()}_${i}`,
-                job_id: jobId,
-                packshot_id: `allegro_${i}`,
-                prompt: {
-                  pose: 'standing',
-                  description: 'Allegro composite split-screen layout',
-                  prompt: allegroResult.prompt
-                },
-                image_url: allegroResult.image_url,
-                timestamp: new Date().toISOString(),
-                original_filename: shoeFile.name
-              }];
-
-              setModelPictureResults(prev => [...prev, ...newResults]);
-
-              // Mark job as complete
-              setModelPictureJobs(prev => prev.map(j =>
-                j.id === jobId
-                  ? { ...j, status: 'completed', progress: { ...j.progress, current: 2 } }
-                  : j
-              ));
-
-            } catch (error) {
-              console.error(`ALLgro generation failed for ${shoeFile.name}:`, error);
-
-              // Mark job as failed - Use jobId variable instead of recreating timestamp
-              setModelPictureJobs(prev => prev.map(j =>
-                j.id === jobId
-                  ? { ...j, status: 'failed', error: error instanceof Error ? error.message : 'Unknown error' }
-                  : j
-              ));
-            }
-          }
-
-          alert(`ALLgro Flow complete! Generated ${uploadedFiles.length} composite image(s).`);
-        }
-
-        setIsProcessing(false);
-        setProcessingProgress(null);
-        setUploadedFiles([]); // Clear uploaded files after processing
-        return; // Skip enhancement flow
+      if (!mode) {
+        throw new Error(`Mode '${selectedMode}' not found in registry`);
       }
 
-      // Determine actual enhancement mode
-      // Both 'quick-model' and 'dynamic-model-studio' use 'packshot' enhancement
-      const enhanceMode = (selectedMode === 'quick-model' || selectedMode === 'dynamic-model-studio')
-        ? 'packshot'
-        : selectedMode;
+      console.log(`Processing with ${mode.config.name} mode...`);
 
-      // Use real Gemini AI to enhance images with PARALLEL processing (3x faster with 3 API keys)
-      const results = await enhanceImageBatchParallelChunked(
+      // Get mode-specific options
+      const options = modeOptions[selectedMode] || {};
+
+      // Delegate processing to the mode
+      const results = await mode.processFiles(
         uploadedFiles,
-        enhanceMode,
-        (current, total, filename) => {
-          // Update progress as each image is processed
-          setProcessingProgress({ current, total, filename });
-        }
+        (step, current, total, detail) => {
+          // Update progress callback
+          setProcessingProgress({
+            current: current || 0,
+            total: total || uploadedFiles.length,
+            filename: detail || ''
+          });
+        },
+        options
       );
 
-      // Format results with all necessary metadata
-      const formattedResults = results.map((result, index) => ({
-        id: `result_${Date.now()}_${index}`,
-        original_url: result.original_url,
-        processed_url: result.processed_url,
-        mode: selectedMode,
-        filename: result.filename,
-        timestamp: new Date().toISOString()
-      }));
-
-      setProcessedResults(formattedResults);
+      // Store results
+      setProcessedResults(results);
 
       // Success notification
-      const successCount = results.filter(r => r.processed_url !== r.original_url).length;
-      alert(`Successfully enhanced ${successCount} of ${uploadedFiles.length} image(s) using ${selectedMode} mode!`);
+      const successMessage = selectedMode === 'allegro'
+        ? `ALLgro Flow complete! Generated ${results.length} image(s).`
+        : selectedMode === 'quick-model' || selectedMode === 'dynamic-model-studio'
+        ? `${mode.config.name} complete! Generated ${results.length} image(s) (packshots + models).`
+        : `Successfully processed ${results.length} image(s) using ${mode.config.name} mode!`;
 
-      // AUTO GENERATE MODEL PICTURES if mode is 'quick-model' or 'dynamic-model-studio'
-      if (selectedMode === 'quick-model' || selectedMode === 'dynamic-model-studio') {
-        setProcessingProgress(null); // Clear enhancement progress
-
-        const templateType = selectedMode === 'dynamic-model-studio' ? 'dynamic' : 'classic';
-        const modeName = selectedMode === 'dynamic-model-studio' ? 'Dynamic Model & Studio' : 'Quick Picture Model';
-
-        // Confirm before starting model generation
-        const confirmGeneration = window.confirm(
-          `Enhancement complete! Continue with ${modeName} Generation?\n\n` +
-          `• ${formattedResults.length} packshot(s) enhanced\n` +
-          `• Will generate 3 model pictures per packshot\n` +
-          `• Style: ${templateType === 'dynamic' ? 'Colorful backgrounds, dynamic poses' : 'White background, classic poses'}\n` +
-          `• Total: ${formattedResults.length * 3} model images\n\n` +
-          `Estimated time: ~${formattedResults.length * 40}s (parallel mode)\n` +
-          `Estimated cost: $${(formattedResults.length * 0.41).toFixed(2)}\n\n` +
-          `Continue?`
-        );
-
-        if (confirmGeneration) {
-          // Generate model pictures for each packshot
-          for (let i = 0; i < formattedResults.length; i++) {
-            const packshot = formattedResults[i];
-
-            try {
-              // Convert processed_url to File
-              const response = await fetch(packshot.processed_url);
-              const blob = await response.blob();
-              const file = new File([blob], packshot.filename, { type: 'image/png' });
-
-              // Create job
-              const jobId = `job_${Date.now()}_${i}`;
-              const job: ModelPictureJob = {
-                id: jobId,
-                packshot_id: packshot.id,
-                status: 'generating_prompts',
-                progress: {
-                  current: 0,
-                  total: 4,
-                  step: `Processing ${i + 1} of ${formattedResults.length}: Generating prompts...`
-                }
-              };
-
-              setModelPictureJobs(prev => [...prev, job]);
-
-              // Generate model pictures with parallel processing (use dynamic template if needed)
-              const modelResults = await createPictureModelCompleteParallel(
-                file,
-                (step, current, total, detail) => {
-                  if (step === 'prompts') {
-                    setModelPictureJobs(prev => prev.map(j =>
-                      j.id === jobId
-                        ? { ...j, status: 'generating_prompts', progress: { current: 1, total: 4, step: `${i + 1}/${formattedResults.length}: Generating prompts...` } }
-                        : j
-                    ));
-                  } else if (step === 'images') {
-                    setModelPictureJobs(prev => prev.map(j =>
-                      j.id === jobId
-                        ? { ...j, status: 'generating_images', progress: { current: 1 + (current || 0), total: 4, step: `${i + 1}/${formattedResults.length}: Generating image ${current} of ${total}...` } }
-                        : j
-                    ));
-                  }
-                },
-                templateType // Pass template type here!
-              );
-
-              // Add results
-              const newResults: ModelPictureResult[] = modelResults.map((r, idx) => ({
-                id: `model_${Date.now()}_${i}_${idx}`,
-                packshot_id: packshot.id,
-                prompt: r.prompt,
-                image_url: r.image_url,
-                error: r.error,
-                timestamp: new Date().toISOString(),
-                original_filename: packshot.filename
-              }));
-
-              setModelPictureResults(prev => [...prev, ...newResults]);
-
-              // Mark job as completed
-              setModelPictureJobs(prev => prev.map(j =>
-                j.id === jobId
-                  ? { ...j, status: 'completed', progress: { current: 4, total: 4, step: 'Completed!' } }
-                  : j
-              ));
-
-            } catch (error) {
-              console.error(`Failed to generate model pictures for ${packshot.filename}:`, error);
-
-              // Mark job as error
-              setModelPictureJobs(prev => prev.map(j =>
-                j.id === `job_${Date.now()}_${i}`
-                  ? { ...j, status: 'error', progress: { current: 0, total: 4, step: 'Failed!' } }
-                  : j
-              ));
-            }
-          }
-
-          alert(`${modeName} Generation complete! Generated ${formattedResults.length * 3} model pictures.`);
-        }
-      }
+      alert(successMessage);
 
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -1186,7 +1027,7 @@ export default function App() {
         image_url: result.image_url,
         created_at: new Date().toISOString(),
         isEditable: true,
-        error: result.error, // Include error message if generation failed
+        error: (result as any).error, // Include error message if generation failed
         original_filename: packshot.filename
       }));
 
@@ -1520,7 +1361,7 @@ export default function App() {
         processed_url: quickUploadPreview!,
         filename: quickUploadFile.name,
         mode: 'packshot',
-        timestamp: Date.now()
+        timestamp: new Date().toISOString()
       };
 
       // Add fake packshot to results for reference
@@ -1534,7 +1375,7 @@ export default function App() {
         image_url: result.image_url,
         created_at: new Date().toISOString(),
         isEditable: true,
-        error: result.error,
+        error: (result as any).error,
         original_filename: quickUploadFile.name
       }));
 
@@ -1579,6 +1420,390 @@ export default function App() {
       } else {
         alert(`Failed to generate: ${errorMessage}`);
       }
+    }
+  };
+
+  // ============================================
+  // AUTO RETOUCH HANDLERS
+  // ============================================
+
+  // Helper: Convert URL to File
+  const urlToFile = async (url: string, filename: string): Promise<File> => {
+    const response = await fetch(url);
+    const blob = await response.blob();
+    return new File([blob], filename, { type: blob.type });
+  };
+
+  // Helper: Resize and compress image to PNG 1340x1785, <2MB
+  const resizeAndCompressImage = async (imageUrl: string): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+
+      img.onload = () => {
+        const TARGET_WIDTH = 1340;
+        const TARGET_HEIGHT = 1785;
+        const MAX_SIZE_BYTES = 2 * 1024 * 1024; // 2MB
+
+        const canvas = document.createElement('canvas');
+        canvas.width = TARGET_WIDTH;
+        canvas.height = TARGET_HEIGHT;
+        const ctx = canvas.getContext('2d');
+
+        if (!ctx) {
+          reject(new Error('Failed to get canvas context'));
+          return;
+        }
+
+        // Fill white background
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, TARGET_WIDTH, TARGET_HEIGHT);
+
+        // Calculate scaling to fit image while maintaining aspect ratio
+        const imgAspect = img.width / img.height;
+        const targetAspect = TARGET_WIDTH / TARGET_HEIGHT;
+
+        let drawWidth, drawHeight, offsetX, offsetY;
+
+        if (imgAspect > targetAspect) {
+          // Image is wider - fit to width
+          drawWidth = TARGET_WIDTH;
+          drawHeight = TARGET_WIDTH / imgAspect;
+          offsetX = 0;
+          offsetY = (TARGET_HEIGHT - drawHeight) / 2;
+        } else {
+          // Image is taller - fit to height
+          drawHeight = TARGET_HEIGHT;
+          drawWidth = TARGET_HEIGHT * imgAspect;
+          offsetX = (TARGET_WIDTH - drawWidth) / 2;
+          offsetY = 0;
+        }
+
+        // Draw image centered
+        ctx.drawImage(img, offsetX, offsetY, drawWidth, drawHeight);
+
+        // Try to get PNG under 2MB by reducing quality if needed
+        const tryCompress = (quality: number): string | null => {
+          // For PNG, we use toDataURL which doesn't support quality param
+          // So we'll convert to JPEG if PNG is too large
+          const pngDataUrl = canvas.toDataURL('image/png');
+
+          // Check size (base64 is ~33% larger than binary)
+          const base64Length = pngDataUrl.length - 'data:image/png;base64,'.length;
+          const estimatedSize = (base64Length * 3) / 4;
+
+          if (estimatedSize <= MAX_SIZE_BYTES) {
+            return pngDataUrl;
+          }
+
+          // If PNG is too large, try JPEG with quality
+          const jpegDataUrl = canvas.toDataURL('image/jpeg', quality);
+          const jpegBase64Length = jpegDataUrl.length - 'data:image/jpeg;base64,'.length;
+          const jpegEstimatedSize = (jpegBase64Length * 3) / 4;
+
+          if (jpegEstimatedSize <= MAX_SIZE_BYTES) {
+            // Convert JPEG back to PNG format for consistency
+            return jpegDataUrl;
+          }
+
+          return null;
+        };
+
+        // Try PNG first, then JPEG with decreasing quality
+        let result = tryCompress(0.95);
+        if (!result) result = tryCompress(0.85);
+        if (!result) result = tryCompress(0.75);
+        if (!result) result = tryCompress(0.65);
+        if (!result) {
+          // Last resort - use lowest quality JPEG
+          result = canvas.toDataURL('image/jpeg', 0.5);
+        }
+
+        resolve(result);
+      };
+
+      img.onerror = () => {
+        reject(new Error('Failed to load image'));
+      };
+
+      img.src = imageUrl;
+    });
+  };
+
+  // Helper: Process all results through resize/compress
+  const processResultsForDisplay = async (
+    results: Array<{ original_url: string; processed_url: string; filename: string }>,
+    onProgress?: (current: number, total: number) => void
+  ): Promise<Array<{ original_url: string; processed_url: string; filename: string }>> => {
+    const processed = [];
+
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i];
+      if (onProgress) onProgress(i + 1, results.length);
+
+      try {
+        const compressedUrl = await resizeAndCompressImage(result.processed_url);
+        processed.push({
+          ...result,
+          processed_url: compressedUrl,
+        });
+      } catch (error) {
+        console.error(`Failed to compress image ${result.filename}:`, error);
+        // Keep original if compression fails
+        processed.push(result);
+      }
+    }
+
+    return processed;
+  };
+
+  // Main Auto Retouch Process Handler
+  const handleAutoRetouchProcess = async () => {
+    if (autoRetouchFiles.length === 0) return;
+
+    setAutoRetouchProcessing(true);
+    setAutoPackshotResults([]);
+    setAutoQuickModelResults([]);
+    setAutoAllegroResult(null);
+
+    try {
+      // STEP 1: Run Packshot on ALL images
+      setAutoRetouchProgress({
+        step: 'packshot',
+        current: 0,
+        total: autoRetouchFiles.length,
+        detail: 'Creating packshots...'
+      });
+
+      const packshotResults = await enhanceImageBatchParallelChunked(
+        autoRetouchFiles,
+        'packshot',
+        (current, total, filename) => {
+          setAutoRetouchProgress(prev => ({
+            ...prev,
+            current,
+            detail: `Processing ${filename} (${current}/${total})`
+          }));
+        }
+      );
+
+      // Format packshot results (raw, before compression)
+      const rawPackshots: ProcessedResult[] = packshotResults.map((r, i) => ({
+        id: `auto_packshot_${Date.now()}_${i}`,
+        original_url: r.original_url,
+        processed_url: r.processed_url,
+        mode: 'packshot',
+        filename: r.filename,
+        timestamp: new Date().toISOString(),
+      }));
+
+      // STEP 2: Get master packshot for model generation (use raw URL before compression)
+      const masterPackshot = rawPackshots[selectedMasterIndex];
+      const masterFile = await urlToFile(masterPackshot.processed_url, masterPackshot.filename);
+
+      // STEP 3: Run Quick Model and Allegro in parallel
+      setAutoRetouchProgress({
+        step: 'quick-model',
+        current: 0,
+        total: 4, // 3 model + 1 allegro
+        detail: 'Generating model pictures and Allegro composite...'
+      });
+
+      // Run both in parallel
+      const [quickModelResults, allegroResult] = await Promise.all([
+        // Quick Model Flow (3 poses)
+        createPictureModelCompleteParallel(
+          masterFile,
+          (step, current, total, detail) => {
+            if (step === 'images') {
+              setAutoRetouchProgress(prev => ({
+                ...prev,
+                current: current || 0,
+                detail: `Model: Generating ${detail || 'pose'}...`
+              }));
+            } else {
+              setAutoRetouchProgress(prev => ({
+                ...prev,
+                detail: 'Analyzing shoe and generating prompts...'
+              }));
+            }
+          },
+          'classic'
+        ),
+        // Allegro Flow
+        createAllegroCompositeImage(
+          masterFile,
+          (step, current, total, detail) => {
+            // Allegro progress handled separately
+          }
+        )
+      ]);
+
+      // STEP 4: Resize and compress ALL images to PNG 1340x1785, <2MB
+      setAutoRetouchProgress({
+        step: 'allegro', // Reuse allegro step for final processing
+        current: 0,
+        total: rawPackshots.length + quickModelResults.length + 1,
+        detail: 'Optimizing images (1340x1785 PNG, <2MB)...'
+      });
+
+      let processedCount = 0;
+      const totalToProcess = rawPackshots.length + quickModelResults.length + 1;
+
+      // Compress packshots
+      const compressedPackshots: ProcessedResult[] = [];
+      for (const packshot of rawPackshots) {
+        try {
+          const compressedUrl = await resizeAndCompressImage(packshot.processed_url);
+          compressedPackshots.push({ ...packshot, processed_url: compressedUrl });
+        } catch (e) {
+          compressedPackshots.push(packshot); // Keep original if fails
+        }
+        processedCount++;
+        setAutoRetouchProgress(prev => ({
+          ...prev,
+          current: processedCount,
+          detail: `Optimizing images (${processedCount}/${totalToProcess})...`
+        }));
+      }
+      setAutoPackshotResults(compressedPackshots);
+
+      // Compress model results
+      const compressedModelResults: ModelPictureResult[] = [];
+      for (let i = 0; i < quickModelResults.length; i++) {
+        const r = quickModelResults[i];
+        try {
+          const compressedUrl = await resizeAndCompressImage(r.image_url);
+          compressedModelResults.push({
+            id: `auto_model_${Date.now()}_${i}`,
+            packshot_id: masterPackshot.id,
+            prompt: r.prompt,
+            image_url: compressedUrl,
+            created_at: new Date().toISOString(),
+          });
+        } catch (e) {
+          compressedModelResults.push({
+            id: `auto_model_${Date.now()}_${i}`,
+            packshot_id: masterPackshot.id,
+            prompt: r.prompt,
+            image_url: r.image_url,
+            created_at: new Date().toISOString(),
+          });
+        }
+        processedCount++;
+        setAutoRetouchProgress(prev => ({
+          ...prev,
+          current: processedCount,
+          detail: `Optimizing images (${processedCount}/${totalToProcess})...`
+        }));
+      }
+      setAutoQuickModelResults(compressedModelResults);
+
+      // Compress Allegro result
+      let compressedAllegro = allegroResult;
+      try {
+        const compressedAllegroUrl = await resizeAndCompressImage(allegroResult.image_url);
+        compressedAllegro = { ...allegroResult, image_url: compressedAllegroUrl };
+      } catch (e) {
+        // Keep original if fails
+      }
+      processedCount++;
+      setAutoRetouchProgress(prev => ({
+        ...prev,
+        current: processedCount,
+        detail: `Optimizing images (${processedCount}/${totalToProcess})...`
+      }));
+      setAutoAllegroResult(compressedAllegro);
+
+      setAutoRetouchProgress({
+        step: 'done',
+        current: 0,
+        total: 0,
+        detail: 'Complete!'
+      });
+
+      alert(`Auto Retouch complete!\n• ${compressedPackshots.length} packshots\n• ${compressedModelResults.length} model pictures\n• 1 Allegro composite`);
+
+    } catch (error) {
+      console.error('Auto retouch failed:', error);
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      alert('Processing failed: ' + errorMessage);
+    } finally {
+      setAutoRetouchProcessing(false);
+    }
+  };
+
+  // Open Edit Prompt Modal
+  const handleOpenAutoPromptEdit = (type: 'quick-model' | 'allegro', index?: number) => {
+    if (type === 'quick-model' && index !== undefined) {
+      const result = autoQuickModelResults[index];
+      setAutoEditingPrompt({
+        type: 'quick-model',
+        index,
+        prompt: result.prompt.prompt,
+        imageUrl: result.image_url,
+      });
+    } else if (type === 'allegro' && autoAllegroResult) {
+      setAutoEditingPrompt({
+        type: 'allegro',
+        prompt: autoAllegroResult.prompt,
+        imageUrl: autoAllegroResult.image_url,
+      });
+    }
+  };
+
+  // Regenerate with Edited Prompt
+  const handleAutoRegenerateWithPrompt = async () => {
+    if (!autoEditingPrompt || autoPackshotResults.length === 0) return;
+
+    setAutoRegenerating(true);
+
+    try {
+      const masterPackshot = autoPackshotResults[selectedMasterIndex];
+      const masterFile = await urlToFile(masterPackshot.processed_url, masterPackshot.filename);
+
+      if (autoEditingPrompt.type === 'quick-model' && autoEditingPrompt.index !== undefined) {
+        // Regenerate single model image
+        const rawImageUrl = await generateModelPicture(autoEditingPrompt.prompt, masterFile);
+
+        // Compress to 1340x1785 PNG <2MB
+        const compressedUrl = await resizeAndCompressImage(rawImageUrl);
+
+        // Update result
+        setAutoQuickModelResults(prev => prev.map((r, i) =>
+          i === autoEditingPrompt.index
+            ? {
+                ...r,
+                image_url: compressedUrl,
+                prompt: { ...r.prompt, prompt: autoEditingPrompt.prompt }
+              }
+            : r
+        ));
+
+      } else if (autoEditingPrompt.type === 'allegro') {
+        // Regenerate allegro
+        const newResult = await createAllegroCompositeImage(
+          masterFile,
+          () => {}
+        );
+
+        // Compress to 1340x1785 PNG <2MB
+        const compressedUrl = await resizeAndCompressImage(newResult.image_url);
+
+        setAutoAllegroResult({
+          prompt: autoEditingPrompt.prompt,
+          image_url: compressedUrl
+        });
+      }
+
+      setAutoEditingPrompt(null);
+      alert('Regeneration complete!');
+
+    } catch (error) {
+      console.error('Regeneration failed:', error);
+      alert('Regeneration failed: ' + (error instanceof Error ? error.message : 'Unknown error'));
+    } finally {
+      setAutoRegenerating(false);
     }
   };
 
@@ -1634,6 +1859,12 @@ export default function App() {
             label="Retouch"
             active={view === 'retouch'}
             onClick={() => setView('retouch')}
+          />
+          <NavButton
+            icon={<Zap size={18} />}
+            label="Auto"
+            active={view === 'auto-retouch'}
+            onClick={() => setView('auto-retouch')}
           />
         </div>
 
@@ -1691,6 +1922,12 @@ export default function App() {
               label="Retouch"
               active={view === 'retouch'}
               onClick={() => { setView('retouch'); setIsMobileMenuOpen(false); }}
+            />
+            <NavButton
+              icon={<Zap size={18} />}
+              label="Auto"
+              active={view === 'auto-retouch'}
+              onClick={() => { setView('auto-retouch'); setIsMobileMenuOpen(false); }}
             />
           </div>
           
@@ -2330,120 +2567,39 @@ export default function App() {
                           Processing Mode
                        </h3>
                        <div className="space-y-3">
-                          {/* LUXURY PACKSHOT - MOVED TO TOP (Most popular mode) */}
-                          <button
-                             className={`w-full p-4 rounded-lg transition-all text-left group ${
-                                selectedMode === 'packshot'
-                                   ? 'bg-amber-500/20 border-2 border-amber-500'
-                                   : 'bg-zinc-900 border border-zinc-800 hover:border-amber-500'
-                             }`}
-                             onClick={() => setSelectedMode('packshot')}
-                          >
-                             <div className="flex items-center gap-3">
-                                <Camera size={20} className="text-amber-400" />
-                                <div className="flex-1">
-                                   <div className="font-medium group-hover:text-amber-400 transition-colors">Luxury Packshot</div>
-                                   <div className="text-xs text-zinc-500">Premium studio background with luxury retouch (RECOMMENDED)</div>
-                                </div>
-                                {selectedMode === 'packshot' && (
-                                   <Check size={20} className="text-amber-400" />
-                                )}
-                             </div>
-                          </button>
+                          {/* DYNAMIC MODE BUTTONS FROM REGISTRY */}
+                          {modeRegistry.getAll().map(mode => {
+                             const isSelected = selectedMode === mode.config.id;
+                             const colorClass = `${mode.config.color}-500`;
+                             const colorClassActive = `${mode.config.color}-400`;
 
-                          {/* QUICK PICTURE MODEL GENERATOR - Auto enhance + generate model pictures */}
-                          <button
-                             className={`w-full p-4 rounded-lg transition-all text-left group ${
-                                selectedMode === 'quick-model'
-                                   ? 'bg-gradient-to-r from-amber-500/30 to-orange-500/30 border-2 border-amber-400'
-                                   : 'bg-gradient-to-r from-amber-900/20 to-orange-900/20 border-2 border-amber-500/50 hover:border-amber-400'
-                             }`}
-                             onClick={() => setSelectedMode('quick-model')}
-                          >
-                             <div className="flex items-center gap-3">
-                                <Zap size={20} className="text-amber-400" />
-                                <div className="flex-1">
-                                   <div className="font-medium text-amber-400 group-hover:text-amber-300 transition-colors flex items-center gap-2">
-                                      Quick Picture Model Generator
-                                      <span className="text-[10px] bg-amber-500/30 px-1.5 py-0.5 rounded">FAST</span>
-                                   </div>
-                                   <div className="text-xs text-zinc-400">Auto: Luxury Packshot + 3 Model Pictures (~70s per image)</div>
-                                </div>
-                                {selectedMode === 'quick-model' && (
-                                   <Check size={20} className="text-amber-400" />
-                                )}
-                             </div>
-                          </button>
-
-                          {/* DYNAMIC MODEL AND STUDIO - Colorful backgrounds + dynamic poses */}
-                          <button
-                             className={`w-full p-4 rounded-lg transition-all text-left group ${
-                                selectedMode === 'dynamic-model-studio'
-                                   ? 'bg-gradient-to-r from-cyan-500/30 to-blue-500/30 border-2 border-cyan-400'
-                                   : 'bg-gradient-to-r from-cyan-900/20 to-blue-900/20 border-2 border-cyan-500/50 hover:border-cyan-400'
-                             }`}
-                             onClick={() => setSelectedMode('dynamic-model-studio')}
-                          >
-                             <div className="flex items-center gap-3">
-                                <Sparkles size={20} className="text-cyan-400" />
-                                <div className="flex-1">
-                                   <div className="font-medium text-cyan-400 group-hover:text-cyan-300 transition-colors flex items-center gap-2">
-                                      Dynamic Model & Studio
-                                      <span className="text-[10px] bg-cyan-500/30 px-1.5 py-0.5 rounded">VIBRANT</span>
-                                   </div>
-                                   <div className="text-xs text-zinc-400">Colorful backgrounds, dynamic poses (step, block, seated)</div>
-                                </div>
-                                {selectedMode === 'dynamic-model-studio' && (
-                                   <Check size={20} className="text-cyan-400" />
-                                )}
-                             </div>
-                          </button>
-
-                          {/* ALLEGRO FLOW - 3 square images e-commerce layout */}
-                          <button
-                             className={`w-full p-4 rounded-lg transition-all text-left group ${
-                                selectedMode === 'allegro'
-                                   ? 'bg-gradient-to-r from-emerald-500/30 to-green-500/30 border-2 border-emerald-400'
-                                   : 'bg-gradient-to-r from-emerald-900/20 to-green-900/20 border-2 border-emerald-500/50 hover:border-emerald-400'
-                             }`}
-                             onClick={() => setSelectedMode('allegro')}
-                          >
-                             <div className="flex items-center gap-3">
-                                <Package size={20} className="text-emerald-400" />
-                                <div className="flex-1">
-                                   <div className="font-medium text-emerald-400 group-hover:text-emerald-300 transition-colors flex items-center gap-2">
-                                      ALLgro Flow
-                                      <span className="text-[10px] bg-emerald-500/30 px-1.5 py-0.5 rounded">E-COMMERCE</span>
-                                   </div>
-                                   <div className="text-xs text-zinc-400">3 square images: model + side view + top view (Allegro style)</div>
-                                </div>
-                                {selectedMode === 'allegro' && (
-                                   <Check size={20} className="text-emerald-400" />
-                                )}
-                             </div>
-                          </button>
-
-                          {/* ALLgro Output Info - Shown only when allegro mode is selected */}
-                          {selectedMode === 'allegro' && (
-                             <div className="ml-8 p-3 bg-emerald-900/20 border border-emerald-500/30 rounded-lg">
-                                <label className="block text-xs font-medium text-emerald-400 mb-2">
-                                   Output Format
-                                </label>
-                                <div className="flex items-center gap-3">
-                                   <div className="flex items-center gap-2">
-                                      <Package size={20} className="text-emerald-400" />
-                                      <span className="text-sm font-medium text-zinc-300">1 Composite Image</span>
-                                   </div>
-                                   <div className="flex-1">
-                                      <div className="text-xs text-zinc-400">
-                                         Square 1:1 split-screen layout with 3 views: Model legs (large) + Side profile (small) + Top-down (small)
+                             return (
+                                <button
+                                   key={mode.config.id}
+                                   className={`w-full p-4 rounded-lg transition-all text-left group ${
+                                      isSelected
+                                         ? `bg-${colorClass}/20 border-2 border-${colorClass}`
+                                         : `bg-zinc-900 border border-zinc-800 hover:border-${colorClass}`
+                                   }`}
+                                   onClick={() => setSelectedMode(mode.config.id)}
+                                >
+                                   <div className="flex items-center gap-3">
+                                      <span className={`text-${colorClassActive}`}>{mode.config.icon}</span>
+                                      <div className="flex-1">
+                                         <div className={`font-medium group-hover:text-${colorClassActive} transition-colors`}>
+                                            {mode.config.name}
+                                         </div>
+                                         <div className="text-xs text-zinc-500">{mode.config.description}</div>
                                       </div>
+                                      {isSelected && (
+                                         <Check size={20} className={`text-${colorClassActive}`} />
+                                      )}
                                    </div>
-                                </div>
-                             </div>
-                          )}
+                                </button>
+                             );
+                          })}
 
-                          {/* BANNER GENERATOR */}
+                          {/* LEGACY: BANNER MODE (Not yet modularized) */}
                           <button
                              className={`w-full p-4 rounded-lg transition-all text-left group ${
                                 selectedMode === 'banner'
@@ -2514,65 +2670,39 @@ export default function App() {
                              </div>
                           )}
 
-                          <button
-                             className={`w-full p-4 rounded-lg transition-all text-left group ${
-                                selectedMode === 'shoe'
-                                   ? 'bg-purple-500/20 border-2 border-purple-500'
-                                   : 'bg-zinc-900 border border-zinc-800 hover:border-purple-500'
-                             }`}
-                             onClick={() => setSelectedMode('shoe')}
-                          >
-                             <div className="flex items-center gap-3">
-                                <Shirt size={20} className="text-purple-400" />
-                                <div className="flex-1">
-                                   <div className="font-medium group-hover:text-purple-400 transition-colors">Shoe Retouch</div>
-                                   <div className="text-xs text-zinc-500">Specialized processing for footwear</div>
+                          {/* DYNAMIC MODE-SPECIFIC OPTIONS from each module */}
+                          {selectedMode && modeRegistry.get(selectedMode) && selectedMode === 'allegro' && (
+                             <div className="ml-8 p-3 bg-emerald-900/20 border border-emerald-500/30 rounded-lg">
+                                <label className="block text-xs font-medium text-emerald-400 mb-2">
+                                   Number of Output Images
+                                </label>
+                                <div className="flex items-center gap-3">
+                                   <input
+                                      type="number"
+                                      min="1"
+                                      max="3"
+                                      value={modeOptions['allegro']?.outputCount || 3}
+                                      onChange={(e) => {
+                                         const value = parseInt(e.target.value);
+                                         if (value >= 1 && value <= 3) {
+                                            setModeOptions(prev => ({
+                                               ...prev,
+                                               allegro: { outputCount: value }
+                                            }));
+                                         }
+                                      }}
+                                      className="w-20 px-3 py-2 bg-zinc-900 border border-emerald-500/50 rounded text-sm text-zinc-300 focus:outline-none focus:border-emerald-400"
+                                   />
+                                   <div className="flex-1">
+                                      <div className="text-xs text-zinc-400">
+                                         {(modeOptions['allegro']?.outputCount || 3) === 1 && '1 image: Composite layout (all 3 views in one)'}
+                                         {(modeOptions['allegro']?.outputCount || 3) === 2 && '2 images: Model shot + Side view'}
+                                         {(modeOptions['allegro']?.outputCount || 3) === 3 && '3 images: Model + Side + Top view (default)'}
+                                      </div>
+                                   </div>
                                 </div>
-                                {selectedMode === 'shoe' && (
-                                   <Check size={20} className="text-purple-400" />
-                                )}
                              </div>
-                          </button>
-
-                          <button
-                             className={`w-full p-4 rounded-lg transition-all text-left group ${
-                                selectedMode === 'clothing'
-                                   ? 'bg-pink-500/20 border-2 border-pink-500'
-                                   : 'bg-zinc-900 border border-zinc-800 hover:border-pink-500'
-                             }`}
-                             onClick={() => setSelectedMode('clothing')}
-                          >
-                             <div className="flex items-center gap-3">
-                                <Layers size={20} className="text-pink-400" />
-                                <div className="flex-1">
-                                   <div className="font-medium group-hover:text-pink-400 transition-colors">Clothing Processing</div>
-                                   <div className="text-xs text-zinc-500">Optimized for apparel and garments</div>
-                                </div>
-                                {selectedMode === 'clothing' && (
-                                   <Check size={20} className="text-pink-400" />
-                                )}
-                             </div>
-                          </button>
-
-                          <button
-                             className={`w-full p-4 rounded-lg transition-all text-left group ${
-                                selectedMode === 'general'
-                                   ? 'bg-indigo-500/20 border-2 border-indigo-500'
-                                   : 'bg-zinc-900 border border-zinc-800 hover:border-indigo-500'
-                             }`}
-                             onClick={() => setSelectedMode('general')}
-                          >
-                             <div className="flex items-center gap-3">
-                                <Zap size={20} className="text-indigo-400" />
-                                <div className="flex-1">
-                                   <div className="font-medium group-hover:text-indigo-400 transition-colors">General Processing</div>
-                                   <div className="text-xs text-zinc-500">Standard enhancement for all product types</div>
-                                </div>
-                                {selectedMode === 'general' && (
-                                   <Check size={20} className="text-indigo-400" />
-                                )}
-                             </div>
-                          </button>
+                          )}
                        </div>
 
                        <Button
@@ -2757,8 +2887,8 @@ export default function App() {
                                          src={result.original_url}
                                          alt="Original"
                                          className="w-full h-40 object-cover rounded-lg border border-zinc-800 cursor-pointer hover:border-zinc-600 transition-all"
-                                         onDoubleClick={() => setZoomedImage({ url: result.original_url, type: 'before', result })}
-                                         title="Double click to zoom"
+                                         onClick={() => setZoomedImage({ url: result.original_url, type: 'before', result })}
+                                         title="Click to zoom"
                                       />
                                    </div>
                                    {/* After */}
@@ -2770,8 +2900,8 @@ export default function App() {
                                          src={result.processed_url}
                                          alt="Processed"
                                          className="w-full h-40 object-cover rounded-lg border border-indigo-500 cursor-pointer hover:border-indigo-400 transition-all"
-                                         onDoubleClick={() => setZoomedImage({ url: result.processed_url, type: 'after', result })}
-                                         title="Double click to zoom"
+                                         onClick={() => setZoomedImage({ url: result.processed_url, type: 'after', result })}
+                                         title="Click to zoom"
                                       />
                                    </div>
                                 </div>
@@ -3151,6 +3281,429 @@ export default function App() {
                        <p className="text-sm text-zinc-500">Remove blemishes, wrinkles and imperfections</p>
                     </div>
                  </div>
+              </div>
+           )}
+
+           {/* ============================================ */}
+           {/* AUTO RETOUCH VIEW */}
+           {/* ============================================ */}
+           {view === 'auto-retouch' && (
+              <div className="p-6 max-w-6xl mx-auto">
+                 {/* Header */}
+                 <div className="mb-8">
+                    <h2 className="text-2xl font-bold flex items-center gap-3">
+                       <div className="w-10 h-10 rounded-xl bg-yellow-500/20 flex items-center justify-center">
+                          <Zap size={24} className="text-yellow-400" />
+                       </div>
+                       Auto Retouch Studio
+                    </h2>
+                    <p className="text-zinc-500 mt-2">Upload images → Auto packshot → Generate model pictures + Allegro composite</p>
+                 </div>
+
+                 {/* Upload Section */}
+                 <div className="glass-panel p-6 rounded-2xl mb-6">
+                    <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                       <Upload size={20} className="text-yellow-500" />
+                       Upload Images
+                    </h3>
+
+                    {/* Drag & Drop Area */}
+                    <div className="relative border-2 border-dashed border-zinc-700 hover:border-yellow-500/50 rounded-xl p-8 transition-colors mb-4">
+                       <input
+                          type="file"
+                          multiple
+                          accept="image/png,image/jpeg,image/webp"
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                          onChange={(e) => {
+                             const files = Array.from(e.target.files || []);
+                             if (files.length > 0) {
+                                setAutoRetouchFiles(files);
+                                setSelectedMasterIndex(0);
+                                // Create previews
+                                const previews = files.map(f => URL.createObjectURL(f));
+                                setAutoRetouchPreviews(previews);
+                                // Reset results
+                                setAutoPackshotResults([]);
+                                setAutoQuickModelResults([]);
+                                setAutoAllegroResult(null);
+                                setAutoRetouchProgress({ step: 'idle', current: 0, total: 0, detail: '' });
+                             }
+                          }}
+                       />
+                       <div className="text-center">
+                          <ImageIcon size={48} className="mx-auto mb-4 text-zinc-600" />
+                          <p className="text-zinc-400 mb-2">Drag & drop images here or click to browse</p>
+                          <p className="text-xs text-zinc-600">PNG, JPEG, WEBP • Max 10 images</p>
+                       </div>
+                    </div>
+
+                    {/* File Preview Grid */}
+                    {autoRetouchFiles.length > 0 && (
+                       <div className="mb-4">
+                          <p className="text-sm text-zinc-400 mb-3">
+                             {autoRetouchFiles.length} image(s) uploaded • Click to select master image for model generation
+                          </p>
+                          <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                             {autoRetouchPreviews.map((preview, index) => (
+                                <div
+                                   key={index}
+                                   className={`relative cursor-pointer rounded-lg overflow-hidden border-2 transition-all bg-zinc-800 ${
+                                      selectedMasterIndex === index
+                                         ? 'border-yellow-500 ring-2 ring-yellow-500/30'
+                                         : 'border-zinc-700 hover:border-zinc-500'
+                                   }`}
+                                   onClick={() => setSelectedMasterIndex(index)}
+                                >
+                                   <div className="aspect-[3/4] relative">
+                                      <img
+                                         src={preview}
+                                         alt={`Preview ${index + 1}`}
+                                         className="absolute inset-0 w-full h-full object-contain"
+                                      />
+                                   </div>
+                                   {selectedMasterIndex === index && (
+                                      <div className="absolute top-1 right-1 bg-yellow-500 text-black text-xs px-1.5 py-0.5 rounded font-bold">
+                                         Master
+                                      </div>
+                                   )}
+                                   <div className="absolute bottom-0 left-0 right-0 bg-black/60 text-xs text-center py-0.5 truncate px-1">
+                                      {autoRetouchFiles[index].name}
+                                   </div>
+                                </div>
+                             ))}
+                          </div>
+                       </div>
+                    )}
+
+                    {/* Cost Estimation */}
+                    {autoRetouchFiles.length > 0 && (
+                       <div className="p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-lg mb-4">
+                          <div className="flex items-center justify-between">
+                             <div>
+                                <p className="text-sm font-medium text-yellow-400">Estimated Cost</p>
+                                <p className="text-xs text-zinc-400 mt-1">
+                                   Packshot: ${(0.10 * autoRetouchFiles.length).toFixed(2)} ({autoRetouchFiles.length} images) +
+                                   Quick Model: $0.51 (3 poses) +
+                                   Allegro: $0.13 (1 composite)
+                                </p>
+                             </div>
+                             <div className="text-2xl font-bold text-yellow-400">
+                                ${(0.10 * autoRetouchFiles.length + 0.64).toFixed(2)}
+                             </div>
+                          </div>
+                       </div>
+                    )}
+
+                    {/* Auto Process Button */}
+                    <Button
+                       className="w-full bg-yellow-500 hover:bg-yellow-600 text-black font-bold"
+                       icon={autoRetouchProcessing ? <Cpu size={20} className="animate-spin" /> : <Zap size={20} />}
+                       onClick={handleAutoRetouchProcess}
+                       disabled={autoRetouchFiles.length === 0 || autoRetouchProcessing}
+                    >
+                       {autoRetouchProcessing ? 'Processing...' : `Auto Process ${autoRetouchFiles.length} Image(s)`}
+                    </Button>
+                 </div>
+
+                 {/* Progress Section */}
+                 {autoRetouchProcessing && (
+                    <div className="glass-panel p-6 rounded-2xl mb-6">
+                       <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                          <Cpu size={20} className="text-yellow-500 animate-pulse" />
+                          Processing...
+                       </h3>
+
+                       {/* Progress Steps */}
+                       <div className="flex items-center justify-between mb-4">
+                          {['packshot', 'quick-model', 'allegro'].map((step, i) => (
+                             <div key={step} className="flex items-center">
+                                <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${
+                                   autoRetouchProgress.step === step ? 'bg-yellow-500 text-black' :
+                                   ['packshot', 'quick-model', 'allegro'].indexOf(autoRetouchProgress.step) > i ? 'bg-green-500 text-white' :
+                                   'bg-zinc-700 text-zinc-400'
+                                }`}>
+                                   {['packshot', 'quick-model', 'allegro'].indexOf(autoRetouchProgress.step) > i ? '✓' : i + 1}
+                                </div>
+                                <span className={`ml-2 text-sm ${autoRetouchProgress.step === step ? 'text-yellow-400' : 'text-zinc-500'}`}>
+                                   {step === 'packshot' ? 'Packshot' : step === 'quick-model' ? 'Model' : 'Allegro'}
+                                </span>
+                                {i < 2 && <div className="w-12 h-0.5 bg-zinc-700 mx-2" />}
+                             </div>
+                          ))}
+                       </div>
+
+                       {/* Progress Bar */}
+                       {autoRetouchProgress.total > 0 && (
+                          <div className="mb-2">
+                             <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                                <div
+                                   className="h-full bg-yellow-500 transition-all duration-300"
+                                   style={{ width: `${(autoRetouchProgress.current / autoRetouchProgress.total) * 100}%` }}
+                                />
+                             </div>
+                             <p className="text-xs text-zinc-500 mt-1">
+                                {autoRetouchProgress.current}/{autoRetouchProgress.total}
+                             </p>
+                          </div>
+                       )}
+
+                       {/* Status Text */}
+                       <p className="text-sm text-zinc-400">{autoRetouchProgress.detail}</p>
+                    </div>
+                 )}
+
+                 {/* Results Section */}
+                 {(autoPackshotResults.length > 0 || autoQuickModelResults.length > 0 || autoAllegroResult) && (
+                    <div className="space-y-6">
+                       {/* Download All Button */}
+                       <div className="flex justify-end">
+                          <Button
+                             variant="primary"
+                             icon={<Download size={16} />}
+                             onClick={async () => {
+                                // Collect all images
+                                const allImages: { url: string; filename: string }[] = [];
+
+                                // Packshots
+                                autoPackshotResults.forEach((r, i) => {
+                                   allImages.push({ url: r.processed_url, filename: `packshot_${i + 1}_${r.filename}` });
+                                });
+
+                                // Model pictures
+                                autoQuickModelResults.forEach((r, i) => {
+                                   allImages.push({ url: r.image_url, filename: `model_${r.prompt.pose}_${i + 1}.png` });
+                                });
+
+                                // Allegro
+                                if (autoAllegroResult) {
+                                   allImages.push({ url: autoAllegroResult.image_url, filename: 'allegro_composite.png' });
+                                }
+
+                                // Download each with small delay
+                                for (let i = 0; i < allImages.length; i++) {
+                                   const img = allImages[i];
+                                   const link = document.createElement('a');
+                                   link.href = img.url;
+                                   link.download = img.filename;
+                                   link.click();
+                                   await new Promise(r => setTimeout(r, 300)); // Small delay between downloads
+                                }
+                             }}
+                          >
+                             Download All ({autoPackshotResults.length + autoQuickModelResults.length + (autoAllegroResult ? 1 : 0)} images)
+                          </Button>
+                       </div>
+
+                       {/* Packshot Results */}
+                       {autoPackshotResults.length > 0 && (
+                          <div className="glass-panel p-6 rounded-2xl">
+                             <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                                <Camera size={20} className="text-amber-500" />
+                                Packshot Results
+                                <span className="text-xs bg-amber-500/20 px-2 py-1 rounded text-amber-400">
+                                   {autoPackshotResults.length} images
+                                </span>
+                             </h3>
+                             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                {autoPackshotResults.map((result, index) => (
+                                   <div key={result.id} className="relative group">
+                                      <img
+                                         src={result.processed_url}
+                                         alt={result.filename}
+                                         className="w-full h-32 object-cover rounded-lg border border-zinc-700 cursor-pointer hover:border-amber-500 transition-all"
+                                         onClick={() => setZoomedImage({ url: result.processed_url, type: 'after', result })}
+                                      />
+                                      {index === selectedMasterIndex && (
+                                         <div className="absolute top-1 right-1 bg-yellow-500 text-black text-xs px-1.5 py-0.5 rounded font-bold">
+                                            Master
+                                         </div>
+                                      )}
+                                      <div className="absolute bottom-0 left-0 right-0 bg-black/60 p-1 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1">
+                                         <button
+                                            className="flex-1 text-xs bg-zinc-700 hover:bg-zinc-600 px-2 py-1 rounded"
+                                            onClick={() => {
+                                               const link = document.createElement('a');
+                                               link.href = result.processed_url;
+                                               link.download = `packshot_${result.filename}`;
+                                               link.click();
+                                            }}
+                                         >
+                                            <Download size={12} className="inline mr-1" />DL
+                                         </button>
+                                      </div>
+                                   </div>
+                                ))}
+                             </div>
+                          </div>
+                       )}
+
+                       {/* Quick Model Results */}
+                       {autoQuickModelResults.length > 0 && (
+                          <div className="glass-panel p-6 rounded-2xl">
+                             <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                                <User size={20} className="text-purple-500" />
+                                Model Pictures
+                                <span className="text-xs bg-purple-500/20 px-2 py-1 rounded text-purple-400">
+                                   {autoQuickModelResults.length} poses
+                                </span>
+                             </h3>
+                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                {autoQuickModelResults.map((result, index) => (
+                                   <div key={result.id} className="glass-panel p-4 rounded-xl">
+                                      <div className="relative mb-3">
+                                         <img
+                                            src={result.image_url}
+                                            alt={result.prompt.pose}
+                                            className="w-full h-64 object-cover rounded-lg border border-zinc-700 cursor-pointer hover:border-purple-500 transition-all"
+                                            onClick={() => setZoomedImage({ url: result.image_url, type: 'after', result: { id: result.id, original_url: result.image_url, processed_url: result.image_url, mode: 'quick-model', filename: result.prompt.pose, timestamp: result.created_at } })}
+                                         />
+                                         <div className="absolute top-2 left-2 bg-black/80 px-2 py-1 rounded text-xs font-medium text-purple-400 capitalize">
+                                            {result.prompt.pose}
+                                         </div>
+                                      </div>
+                                      <p className="text-xs text-zinc-500 mb-3 line-clamp-2">{result.prompt.description}</p>
+                                      <div className="flex gap-2">
+                                         <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="flex-1 text-xs"
+                                            icon={<Download size={12} />}
+                                            onClick={() => {
+                                               const link = document.createElement('a');
+                                               link.href = result.image_url;
+                                               link.download = `model_${result.prompt.pose}_${result.id}.jpg`;
+                                               link.click();
+                                            }}
+                                         >
+                                            Download
+                                         </Button>
+                                         <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="text-xs border-purple-500/50 hover:border-purple-500"
+                                            icon={<Edit3 size={12} />}
+                                            onClick={() => handleOpenAutoPromptEdit('quick-model', index)}
+                                         >
+                                            Regen
+                                         </Button>
+                                      </div>
+                                   </div>
+                                ))}
+                             </div>
+                          </div>
+                       )}
+
+                       {/* Allegro Result */}
+                       {autoAllegroResult && (
+                          <div className="glass-panel p-6 rounded-2xl">
+                             <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                                <Package size={20} className="text-emerald-500" />
+                                Allegro Composite
+                             </h3>
+                             <div className="max-w-lg mx-auto">
+                                <div className="relative mb-4">
+                                   <img
+                                      src={autoAllegroResult.image_url}
+                                      alt="Allegro Composite"
+                                      className="w-full h-auto rounded-lg border border-zinc-700 cursor-pointer hover:border-emerald-500 transition-all"
+                                      onClick={() => setZoomedImage({ url: autoAllegroResult.image_url, type: 'after', result: { id: 'allegro', original_url: autoAllegroResult.image_url, processed_url: autoAllegroResult.image_url, mode: 'allegro', filename: 'allegro_composite.jpg', timestamp: new Date().toISOString() } })}
+                                   />
+                                </div>
+                                <div className="flex gap-2">
+                                   <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="flex-1"
+                                      icon={<Download size={14} />}
+                                      onClick={() => {
+                                         const link = document.createElement('a');
+                                         link.href = autoAllegroResult.image_url;
+                                         link.download = 'allegro_composite.jpg';
+                                         link.click();
+                                      }}
+                                   >
+                                      Download
+                                   </Button>
+                                   <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="border-emerald-500/50 hover:border-emerald-500"
+                                      icon={<Edit3 size={14} />}
+                                      onClick={() => handleOpenAutoPromptEdit('allegro')}
+                                   >
+                                      Regenerate
+                                   </Button>
+                                </div>
+                             </div>
+                          </div>
+                       )}
+                    </div>
+                 )}
+
+                 {/* Edit Prompt Modal */}
+                 {autoEditingPrompt && (
+                    <div
+                       className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
+                       onClick={() => !autoRegenerating && setAutoEditingPrompt(null)}
+                    >
+                       <div
+                          className="bg-zinc-900 border border-zinc-700 rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto"
+                          onClick={e => e.stopPropagation()}
+                       >
+                          <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                             <Edit3 size={20} className="text-yellow-500" />
+                             Edit Prompt & Regenerate
+                          </h3>
+
+                          {/* Current Image Preview */}
+                          <div className="mb-4">
+                             <img
+                                src={autoEditingPrompt.imageUrl}
+                                alt="Current"
+                                className="w-full h-48 object-contain rounded-lg bg-zinc-800"
+                             />
+                          </div>
+
+                          {/* Prompt Textarea */}
+                          <div className="mb-4">
+                             <label className="block text-sm font-medium text-zinc-400 mb-2">Prompt</label>
+                             <textarea
+                                className="w-full h-40 p-3 bg-zinc-800 border border-zinc-700 rounded-lg text-sm text-zinc-200 resize-none focus:outline-none focus:border-yellow-500"
+                                value={autoEditingPrompt.prompt}
+                                onChange={(e) => setAutoEditingPrompt(prev => prev ? { ...prev, prompt: e.target.value } : null)}
+                                disabled={autoRegenerating}
+                             />
+                          </div>
+
+                          {/* Cost Warning */}
+                          <div className="p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg mb-4">
+                             <p className="text-xs text-yellow-400">
+                                <strong>Cost:</strong> ~$0.10 per regeneration
+                             </p>
+                          </div>
+
+                          {/* Actions */}
+                          <div className="flex gap-3">
+                             <Button
+                                variant="outline"
+                                className="flex-1"
+                                onClick={() => setAutoEditingPrompt(null)}
+                                disabled={autoRegenerating}
+                             >
+                                Cancel
+                             </Button>
+                             <Button
+                                className="flex-1 bg-yellow-500 hover:bg-yellow-600 text-black"
+                                icon={autoRegenerating ? <Cpu size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                                onClick={handleAutoRegenerateWithPrompt}
+                                disabled={autoRegenerating}
+                             >
+                                {autoRegenerating ? 'Regenerating...' : 'Regenerate'}
+                             </Button>
+                          </div>
+                       </div>
+                    </div>
+                 )}
               </div>
            )}
         </div>

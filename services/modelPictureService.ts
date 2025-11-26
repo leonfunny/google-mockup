@@ -30,15 +30,18 @@ const validateImageFile = (file: File): void => {
 
 /**
  * Validate prompts response from AI
+ * @param templateType - 'classic' expects 3 prompts (standing, seated, walking), 'dynamic' expects 2 prompts (step-forward, standing-on-block)
  * @throws {Error} If response is invalid
  */
-const validatePromptsResponse = (response: any): void => {
+const validatePromptsResponse = (response: any, templateType: 'classic' | 'dynamic' = 'classic'): void => {
   if (!response || !response.prompts) {
     throw new Error('Invalid AI response: missing prompts array');
   }
 
-  if (!Array.isArray(response.prompts) || response.prompts.length !== 3) {
-    throw new Error('Invalid AI response: expected 3 prompts');
+  // Classic template expects 3 prompts, dynamic expects 2
+  const expectedCount = templateType === 'classic' ? 3 : 2;
+  if (!Array.isArray(response.prompts) || response.prompts.length !== expectedCount) {
+    throw new Error(`Invalid AI response: expected ${expectedCount} prompts, got ${response.prompts?.length || 0}`);
   }
 
   for (const prompt of response.prompts) {
@@ -189,9 +192,9 @@ Leg shape:
 - Low angle from the ground, shooting upward (từ dưới hất lên): Place the camera at ground level shooting upward to make the shoes appear more powerful and prominent
 - Close-up: To show the product material clearly
 
-REQUIREMENTS FOR 2 PROMPTS:
+REQUIREMENTS FOR 3 PROMPTS:
 
-You must select 2 different poses of the model wearing the shoes and write 2 different prompts, each describing a DIFFERENT POSE but keeping ALL OTHER ELEMENTS IDENTICAL:
+You must write 3 different prompts for 3 DIFFERENT POSES of the model wearing the shoes, keeping ALL OTHER ELEMENTS IDENTICAL:
 
 1. STANDING POSE
    - Model standing upright, natural stance
@@ -205,6 +208,12 @@ You must select 2 different poses of the model wearing the shoes and write 2 dif
    - Relaxed but elegant posture
    - Shoes displayed prominently
 
+3. WALKING POSE
+   - Model in natural walking motion
+   - One foot stepping forward, heel slightly lifted on back foot
+   - Dynamic movement captured mid-stride
+   - Shows shoes from different angle during motion
+
 JSON FORMAT:
 {
   "prompts": [
@@ -217,6 +226,11 @@ JSON FORMAT:
       "pose": "seated",
       "description": "Brief Vietnamese description of the pose",
       "prompt": "Complete detailed English prompt for Gemini Banana Pro with all specifications above"
+    },
+    {
+      "pose": "walking",
+      "description": "Brief Vietnamese description of the pose",
+      "prompt": "Complete detailed English prompt for Gemini Banana Pro with all specifications above"
     }
   ]
 }
@@ -225,7 +239,7 @@ IMPORTANT NOTES:
 - Each prompt must be complete, detailed, and self-contained (no references to other prompts)
 - All prompts must be in English, clear for AI image generation
 - Preserve accurate shoe information from the original image (colors, style, materials)
-- The 2 prompts should ONLY DIFFER in pose, but be IDENTICAL in background, lighting, model description, cropping, and camera angle
+- The 3 prompts should ONLY DIFFER in pose, but be IDENTICAL in background, lighting, model description, cropping, and camera angle
 - **CAMERA REQUIRED**: Low angle from the ground, shooting upward (từ dưới hất lên)
 - MUST apply the 60-70% shoe+ankle ratio, mid-calf cropping, and low-angle close-up
 - The shoes must be clear, sharp, and show full detail
@@ -272,11 +286,11 @@ Dựa trên phân tích ở Bước 1, hãy tạo prompt với:
 - Style: formal/casual/sporty/trendy...
 - Color: phù hợp với màu giày và background
 
-🎨 **Background studio** (phù hợp với style giày):
-- **Giày thể thao/streetwear**: Background màu sắc sặc sỡ (vibrant blue, cyan, orange, pink gradients)
-- **Giày formal/business**: Background tones nhẹ nhàng (pastel beige, soft grey, cream)
-- **Giày casual**: Background trung tính (soft pastels, light tones)
-- **Giày party/elegant**: Background sang trọng (soft gold, champagne, elegant pastels)
+🎨 **Background studio** (LUÔN LUÔN nền trắng chuyên nghiệp):
+- **TẤT CẢ loại giày**: Background TRẮNG studio chuyên nghiệp (clean white studio backdrop)
+- Nền không phải hoàn toàn phẳng - phải có độ sâu tự nhiên như studio thật
+- Các vùng ít ánh sáng hoặc bóng chân tạo thành các mảng xám nhạt mềm mại
+- Đây là phong cách premium high-end studio photography
 
 Bạn cần viết 2 prompts dựa trên 2 POSES sau:
 
@@ -295,7 +309,7 @@ Crop at mid-calf, no face.
 
 Model in a forward stepping pose, one leg stepping ahead naturally, showing dynamic motion.
 
-Background: [choose based on shoe style - vibrant blue gradient for sneakers / soft beige for formal / pastel pink for elegant], clean studio.
+Background: clean white studio backdrop with natural depth, soft light-grey patches where shadows occur, professional premium look.
 
 Props: subtle white geometric block behind for depth.
 
@@ -324,7 +338,7 @@ One foot stands on a white geometric block, the other foot on the floor.
 
 The lifted foot must be the focus, strong perspective distortion from the low angle.
 
-Background: [adaptive - vibrant for athletic / neutral for business / elegant for party].
+Background: clean white studio backdrop with natural depth, soft light-grey patches where shadows occur, professional premium look.
 
 Lighting: soft, even, highlights on shins and shoe materials.
 
@@ -632,8 +646,8 @@ export const generatePicturePrompts = async (
           try {
             const parsedResponse: PromptsResponse = JSON.parse(part.text);
 
-            // Validate response structure
-            validatePromptsResponse(parsedResponse);
+            // Validate response structure (pass template type for proper validation)
+            validatePromptsResponse(parsedResponse, templateType);
 
             console.log('Successfully generated prompts:', parsedResponse);
             return parsedResponse.prompts;
@@ -1218,7 +1232,12 @@ export const createAllegroCompositeImage = async (
         },
       },
       {
-        text: `Reference shoe image above. ${prompt}`,
+        text: `Reference shoe image above. ${prompt}
+
+CRITICAL OUTPUT REQUIREMENT:
+- Generate a SQUARE image (1:1 aspect ratio)
+- Image dimensions must be equal width and height (e.g., 1024x1024, 2048x2048)
+- Do NOT generate rectangular images`,
       },
     ];
 
@@ -1230,6 +1249,9 @@ export const createAllegroCompositeImage = async (
       contents: { parts },
       config: {
         responseModalities: ['IMAGE'],
+        generationConfig: {
+          aspectRatio: '1:1',
+        },
       },
     });
     const endTime = Date.now();
