@@ -40,9 +40,9 @@ const base64ToObjectURL = (base64Data: string, mimeType: string = 'image/png'): 
 
 /**
  * Helper to resize and compress image before sending to API
- * Reduces file size by 50-70% while maintaining quality
+ * Resizes image to max 1920px with 100% quality (no compression)
  */
-const resizeAndCompressImage = (file: File, maxSize: number = 1920, quality: number = 0.85): Promise<File> => {
+const resizeAndCompressImage = (file: File, maxSize: number = 1920, quality: number = 1.0): Promise<File> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -220,96 +220,187 @@ CRITICAL RULES:
 
 Output ONLY the enhanced clothing image.`,
 
-  packshot: `You are a professional luxury product photographer specializing in premium e-commerce packshots. Transform this shoe image into a high-end catalog-quality product photo.
+  packshot: `A hyper-realistic, razor-sharp 4K luxury e-commerce packshot of the exact shoe shown in the input image. The shoe's design, shape, and color remain identical.
 
-⚠️ CRITICAL - PRESERVE ORIGINAL SHOE:
-- DO NOT change the shoe design, shape, proportions, or silhouette
-- DO NOT add or remove any elements from the shoe
-- DO NOT change the shoe color or material appearance significantly
-- The output shoe must look IDENTICAL to the input shoe - only cleaner and better lit
+**[RETOUCH PHASE]** The shoe must be rendered in pristine, flawless condition. Remove all visible imperfections present in the raw photo, including dust specks, lint, stray threads, residual glue marks at seams, and surface scuffs.
 
-BACKGROUND REPLACEMENT:
-Replace the background with a clean white professional studio backdrop.
-Lighting must be soft and diffused. The background should not be a flat uniform white —
-it must contain natural depth like a real studio: subtle soft gradients and very light grey areas
-where shadows and occlusion occur. This creates a realistic premium high-end studio look.
+**[SHARPENING PHASE]** Focus intensely on tactile material realism with microscopic clarity. Emphasize every individual fiber of textile, the deep definition of leather pores or suede nap, the intricate details of stitching, and the sharp edges of rubber components.
 
-SHOE RETOUCH FOR LUXURY E-COMMERCE:
-Enhance and clarify all materials:
-- LEATHER: grain texture, natural sheen, premium quality
-- SUEDE: nap texture, soft fiber detail, rich color depth
-- NUBUCK: fine velvety surface, subtle texture
-- TEXTILE: weave pattern, fabric structure
-- KNIT: stitch patterns, yarn texture and elasticity
-- MESH: breathability, technical weave detail
-- RUBBER: clean tread patterns, fresh appearance
-- FAUX FUR: texture volume, softness and depth
-- METALLIC FABRIC: shimmer and reflective properties
+The shoe is isolated against a seamless, pure clean white studio background. The lighting is high-end, crisp diffused studio light designed to highlight these micro-textures sharply.`
+};
 
-COLOR ACCURACY:
-- Improve color accuracy while keeping natural tones
-- Correct any color casts
-- Ensure true-to-product colors
-- Maintain material authenticity
+/**
+ * Packshot Create Prompts - Generate 3 professional packshot variations from any image
+ * These prompts create NEW packshot images, not just enhance existing ones
+ */
+export type PackshotStyleKey = 'classicStudio' | 'dramaticContrast' | 'minimalistModern';
 
-CLEANING & IMPERFECTION REMOVAL - HIGHEST PRIORITY:
-Thoroughly clean the entire shoe to make it look brand new with SPECIAL ATTENTION TO DUST REMOVAL:
+export const PACKSHOT_STYLES: Array<{ key: PackshotStyleKey; name: string }> = [
+  { key: 'classicStudio', name: 'Classic Studio' },
+  { key: 'dramaticContrast', name: 'Dramatic Contrast' },
+  { key: 'minimalistModern', name: 'Minimalist Modern' }
+];
 
-⚠️ CRITICAL: DUST & DIRT REMOVAL (INSPECT EVERY PIXEL):
-- METICULOUSLY remove ALL visible dust particles from EVERY surface of the shoe
-- Check THOROUGHLY: toe box, heel counter, sides, tongue, collar, laces, stitching areas
-- Remove dust from textured surfaces, crevices, grooves, and seams where dust accumulates
-- Clean dust from logo areas, brand emblems, and decorative elements
-- Eliminate ALL dirt particles, debris, and dust specks - no matter how small
-- Pay special attention to dark shoes where light-colored dust is highly visible
-- Check light-colored shoes for dark dust and dirt marks
-- Make the shoe look absolutely pristine and dust-free
+export const PACKSHOT_CREATE_PROMPTS: Record<PackshotStyleKey, string> = {
+  /**
+   * Variation 1: Classic Studio - Clean white studio with soft, diffused lighting
+   */
+  classicStudio: `Transform this product into a hyper-realistic, razor-sharp 4K luxury e-commerce packshot.
 
-ADDITIONAL CLEANING:
-- SOLE CLEANING: Deep clean the shoe sole - remove all dirt, scuff marks, and discoloration from rubber/outsole
-- SURFACE CLEANING: Clean upper materials - remove fingerprints, smudges, stains, and marks
-- GLUE MARKS: Eliminate any visible glue residue, especially around seams and edges
-- SCRATCHES: Remove or minimize surface scratches on leather, synthetic, and rubber parts
-- WRINKLES: Smooth out storage wrinkles and creases (while maintaining natural material drape)
-- SCUFF MARKS: Remove scuff marks from toe box, heel counter, and sides
-- THREAD & LINT: Remove loose threads, lint, and fabric pills
-- Make the shoe look fresh out of the box, never worn, completely dust-free
+**[STUDIO SETUP]**
+Create a seamless pure white professional photography studio background. The background must NOT be flat white - include natural depth like a real studio: subtle soft gradients, very light grey areas where natural shadows and ambient occlusion occur. This creates authentic premium high-end studio appearance.
 
-DETAIL ENHANCEMENT:
-- Increase detail in stitching, texture, grain, and construction
-- Enhance edge definition and sharpness throughout
-- Sharpen tread patterns and grooves on the sole
-- Make brand logos, emblems, and text crisp and readable
-- Preserve the original proportions and silhouette of the shoe exactly
+**[LIGHTING]**
+High-end crisp diffused studio lighting setup:
+- Main key light from 45° above-front for soft, even illumination
+- Fill light to reduce harsh shadows
+- Rim light for product edge separation from background
+- Soft, natural shadow falloff beneath product to anchor it to the ground
 
-METALLIC / SHINY / DECORATIVE ELEMENTS:
-Enhance metallic reflections for:
-- Gold, silver, bronze, chrome, rose-gold finishes
-- Add subtle sparkling highlights for gemstones, glitter, rhinestones, or shiny ornaments
-- Intensify specular highlights on metal hardware: buckles, eyelets, logos, zippers
-- Keep shine natural, elegant, and high-end
-- Avoid overexposure or artificial-looking shine
+**[PRODUCT PRESENTATION]**
+- Product must be perfectly centered and well-framed
+- Optimal viewing angle showing product's best features
+- Clean, pristine product appearance - remove all dust, lint, marks
+- Enhance material textures: leather grain, fabric weave, metallic shine
+- Sharp focus on all details: stitching, logos, hardware
 
-LIGHTING:
-- Soft diffused studio lighting
-- High dynamic range
-- Crisp edges, clean highlights
-- Smooth realistic reflections on surfaces
-- Show material quality with appropriate light interaction
+**[QUALITY REQUIREMENTS]**
+- 4K resolution, crystal clear sharpness
+- Professional commercial photography standards
+- Suitable for luxury e-commerce and high-end catalogs
+- No distortion of original product design
+- Natural, realistic appearance - not over-processed`,
 
-SHADOW:
-Add a soft, natural product shadow under the sole to anchor the shoe to the ground.
-No harsh outlines — must look like true studio shadow with gradual falloff.
+  /**
+   * Variation 2: Dramatic Contrast - Directional lighting with more depth
+   */
+  dramaticContrast: `Transform this product into a striking, high-contrast luxury packshot with dramatic studio lighting.
 
-FINAL RESULT REQUIREMENTS:
-- High-end commercial style used for premium fashion catalogs
-- Clean, realistic, sharp, elegant presentation
-- No distortion, no change to original shoe design
-- Professional studio quality
-- Suitable for luxury e-commerce and high-end marketing
-- 4K resolution, ultra high quality, sharp details
+**[STUDIO SETUP]**
+Create a gradient studio background transitioning from pure white to soft light grey. The gradient should flow naturally from top to bottom or side to side, adding depth and dimension to the scene. Premium photography studio aesthetic.
 
-Output ONLY the enhanced packshot image.`
+**[LIGHTING]**
+Dramatic directional lighting setup for maximum impact:
+- Strong key light from one side (45-60°) creating defined shadows
+- Subtle fill to preserve shadow detail without losing drama
+- Accent rim light for strong product edge definition
+- Deep, soft contact shadow beneath product for grounding
+
+**[PRODUCT PRESENTATION]**
+- Dynamic angle that emphasizes product form and structure
+- Strong edge definition and silhouette clarity
+- Enhanced material textures with dramatic light play:
+  - Leather: rich grain with highlight/shadow depth
+  - Metal: intense specular highlights and reflections
+  - Fabric: visible texture and dimensional weave
+- All product details crisp and prominent
+
+**[QUALITY REQUIREMENTS]**
+- 4K resolution with exceptional clarity
+- Magazine-quality commercial photography
+- Bold, impactful visual presence
+- Preserve original product design exactly
+- Professional retouching: clean, dust-free, pristine`,
+
+  /**
+   * Variation 3: Minimalist Modern - Ultra-clean contemporary aesthetic
+   */
+  minimalistModern: `Transform this product into an ultra-clean, contemporary minimalist packshot.
+
+**[STUDIO SETUP]**
+Pure, bright white infinity background with subtle luminosity. The background should feel spacious, airy, and modern - like floating in clean light. Minimal shadows for maximum brightness while maintaining product dimension.
+
+**[LIGHTING]**
+Bright, even, diffused lighting for clean modern look:
+- Large soft key light for flat, even illumination
+- Minimal shadows - soft ambient fill from all directions
+- Gentle edge highlights to separate product from background
+- Very soft, barely visible ground shadow - just enough for subtle grounding
+
+**[PRODUCT PRESENTATION]**
+- Clean, straight-on or slightly elevated angle
+- Perfect symmetry and alignment
+- Ultra-clean product surface - absolutely pristine
+- Material textures rendered with subtle refinement:
+  - Smooth, polished appearance
+  - Clean lines and edges
+  - Soft, natural material representation
+- All details visible but not overly emphasized
+
+**[QUALITY REQUIREMENTS]**
+- 4K resolution, exceptionally sharp
+- Apple-style product photography aesthetic
+- Bright, airy, contemporary feel
+- Suitable for modern minimalist e-commerce
+- Preserve exact product design and proportions
+- Clean, elegant, sophisticated presentation`
+};
+
+/**
+ * Leather material enhancement prompt - adds realistic leather texture details
+ */
+export const LEATHER_ENHANCEMENT_PROMPT = ` ADD-ON: Emphasize rich genuine leather grain with a matte-satin finish, small 'GENUINE LEATHER' badge top-left.`;
+
+/**
+ * Get enhanced prompt with leather mode if enabled
+ */
+const getEnhancedPrompt = (basePrompt: string, leatherMode: boolean): string => {
+  if (!leatherMode) return basePrompt;
+  // Simply append leather enhancement to the prompt
+  return basePrompt + LEATHER_ENHANCEMENT_PROMPT;
+};
+
+const BAG_PACKSHOT_PROMPT = `A hyper-realistic, razor-sharp 4K luxury e-commerce packshot of the exact HANDBAG / BAG shown in the input image. The bag's design, silhouette, shape, color, proportions, handle/strap, closure, pockets, seams, hardware, and decorative details remain identical.
+
+**[RETOUCH PHASE]** The bag must be rendered in pristine, flawless condition. Remove all visible imperfections present in the raw photo, including dust specks, lint, stray threads, fingerprints, storage creases, residual glue marks, dirty edges, warped straps, dents, and surface scuffs.
+
+**[SHARPENING PHASE]** Focus intensely on tactile material realism with microscopic clarity. Emphasize leather grain or pores, suede nap, textile weave, straw/crochet texture, quilting, stitching, zipper teeth, edge paint, clasp, buckle, chain, seams, pockets, logo placement, and hardware shine.
+
+The bag is isolated against a seamless, pure clean white studio background. The lighting is high-end, crisp diffused studio light designed to highlight these micro-textures sharply.`;
+
+const HEADWEAR_PACKSHOT_PROMPT = `A hyper-realistic, razor-sharp 4K luxury e-commerce packshot of the exact HAT / CAP / HEADWEAR shown in the input image. The headwear's crown shape, brim/visor shape, color, proportions, panels, seams, stitching, strap/buckle, logo/patch/embroidery placement, material finish, and decorative details remain identical.
+
+**[RETOUCH PHASE]** The hat / cap must be rendered in pristine, flawless condition. Remove all visible imperfections present in the raw photo, including dust specks, lint, stray threads, fingerprints, storage creases, residual glue marks, dirty edges, warped brim, misshapen crown, dents, and surface scuffs.
+
+**[SHARPENING PHASE]** Focus intensely on tactile material realism with microscopic clarity. Emphasize cotton twill, denim weave, felt fibers, straw weave, knit ribs, wool texture, embroidery threads, patch edges, panel seams, brim stitching, strap/buckle hardware, trim, and sharp color boundaries.
+
+The hat / cap is isolated against a seamless, pure clean white studio background. The lighting is high-end, crisp diffused studio light designed to highlight these micro-textures sharply.`;
+
+const BELT_PACKSHOT_PROMPT = `A hyper-realistic, razor-sharp 4K luxury e-commerce packshot of the exact WAIST BELT shown in the input image. The belt's buckle shape, buckle metal color, strap width, strap color, material finish, hole pattern, stitching, keeper loop, edge finish, logo/embossing, studs/eyelets/chain details, end taper, and proportions remain identical.
+
+**[RETOUCH PHASE]** The belt must be rendered in pristine, flawless condition. Remove all visible imperfections present in the raw photo, including dust specks, lint, fingerprints, storage creases, scratches on metal hardware, glue residue, edge fraying, warped strap, stretched leather, dents, and surface scuffs.
+
+**[SHARPENING PHASE]** Focus intensely on tactile material realism with microscopic clarity. Emphasize leather grain or pores, suede nap, canvas weave, braided pattern, stitching threads, clean hole punches, reinforced eyelets, keeper loop, edge paint, buckle metal edges, prong, clasp, studs, chain links, logo/embossing, and sharp color boundaries.
+
+The belt is isolated against a seamless, pure clean white studio background. The lighting is high-end, crisp diffused studio light designed to highlight these micro-textures sharply.`;
+
+const BEAUTY_COSMETICS_PACKSHOT_PROMPT = `A hyper-realistic, razor-sharp 4K luxury e-commerce packshot of the exact BEAUTY / COSMETICS PRODUCT shown in the input image. The packaging shape, proportions, cap/pump/lid/dropper/atomizer, label layout, logo/text placement, box design, seals, color palette, material finish, transparent liquid color, product shade, embossing/foil, and set arrangement remain identical.
+
+**[RETOUCH PHASE]** The cosmetics product and packaging must be rendered in pristine, flawless condition. Remove all visible imperfections present in the raw photo, including dust specks, lint, fingerprints, scratches, dents, glue residue, label bubbles, crumpled box corners, dirty cap edges, smudges on glass/plastic, and accidental stains.
+
+**[SHARPENING PHASE]** Focus intensely on packaging and material realism with microscopic clarity. Emphasize label edges, cap/pump/dropper/atomizer, jar rim, tube opening, sachet seams, box folds, embossing/foil, glass/plastic reflections, soap/cream/gel/balm texture, product shade, and sharp color boundaries.
+
+**[LABEL / CLAIM SAFETY]** Preserve visible label layout, logo placement, text blocks, and color blocks from the reference. Do not invent readable claims, certification marks, medical/skincare claims, SPF numbers, ingredients, scent names, capacities, awards, "organic", "dermatologist tested", "new", "best", price tags, promotional badges, watermarks, or extra logos. If tiny text cannot be reproduced accurately, keep it neutral and unreadable in the same layout.
+
+The cosmetics product is isolated against a seamless, pure clean white studio background. The lighting is high-end, crisp diffused studio light with controlled glossy reflections and accurate white balance.`;
+
+const getModePrompt = (
+  mode: 'general' | 'shoe' | 'clothing' | 'packshot',
+  packshotSubject?: string
+): string => {
+  if (mode === 'packshot' && /bag|handbag/i.test(packshotSubject || '')) {
+    return BAG_PACKSHOT_PROMPT;
+  }
+  if (mode === 'packshot' && /headwear|hat|cap|visor|beanie|beret/i.test(packshotSubject || '')) {
+    return HEADWEAR_PACKSHOT_PROMPT;
+  }
+  if (mode === 'packshot' && /\bbelt\b|waist belt|pasek/i.test(packshotSubject || '')) {
+    return BELT_PACKSHOT_PROMPT;
+  }
+  if (mode === 'packshot' && /beauty|cosmetic|skincare|perfume|serum|cream|soap|lip balm|mask/i.test(packshotSubject || '')) {
+    return BEAUTY_COSMETICS_PACKSHOT_PROMPT;
+  }
+  return ENHANCEMENT_PROMPTS[mode];
 };
 
 /**
@@ -317,20 +408,22 @@ Output ONLY the enhanced packshot image.`
  */
 export const enhanceImage = async (
   file: File,
-  mode: 'general' | 'shoe' | 'clothing' | 'packshot'
+  mode: 'general' | 'shoe' | 'clothing' | 'packshot',
+  packshotSubject?: string
 ): Promise<string> => {
   try {
-    const model = 'gemini-2.5-flash-image';
+    // Use production image models only; legacy 1K-only image models are excluded.
+    const model = mode === 'packshot' ? 'gemini-3-pro-image-preview' : 'gemini-3.1-flash-image-preview';
 
     // Resize and compress image before sending to Gemini API
     console.log('Compressing image before enhancement...');
-    const compressedFile = await resizeAndCompressImage(file, 1920, 0.85);
+    const compressedFile = await resizeAndCompressImage(file, 1920, 1.0);
 
     // Convert file to base64
     const base64Data = await fileToBase64(compressedFile);
 
     // Get mode-specific prompt
-    const prompt = ENHANCEMENT_PROMPTS[mode];
+    const prompt = getModePrompt(mode, packshotSubject);
 
     // Build request parts
     const parts = [
@@ -345,12 +438,17 @@ export const enhanceImage = async (
       },
     ];
 
-    // Call Gemini API via proxy
+    // Call Gemini API via proxy with 2K resolution for packshot
     const response = await generateContentViaProxy({
       model,
       contents: { parts },
       config: {
         responseModalities: ['IMAGE'],
+        ...(mode === 'packshot' && {
+          imageConfig: {
+            imageSize: '2K',
+          },
+        }),
       },
     });
 
@@ -359,7 +457,9 @@ export const enhanceImage = async (
     if (candidates && candidates[0]?.content?.parts) {
       for (const part of candidates[0].content.parts) {
         if (part.inlineData && part.inlineData.data) {
-          return `data:image/png;base64,${part.inlineData.data}`;
+          // Use actual mimeType from Gemini response
+          const mimeType = part.inlineData.mimeType || 'image/png';
+          return `data:${mimeType};base64,${part.inlineData.data}`;
         }
       }
     }
@@ -388,7 +488,8 @@ export const enhanceImage = async (
 export const enhanceImageBatch = async (
   files: File[],
   mode: 'general' | 'shoe' | 'clothing' | 'packshot',
-  onProgress?: (current: number, total: number, currentFile: string) => void
+  onProgress?: (current: number, total: number, currentFile: string) => void,
+  packshotSubject?: string
 ): Promise<Array<{ original_url: string; processed_url: string; filename: string }>> => {
   const results = [];
 
@@ -412,7 +513,7 @@ export const enhanceImageBatch = async (
       const original_url = URL.createObjectURL(file);
 
       // Enhance image
-      const processed_url = await enhanceImage(file, mode);
+      const processed_url = await enhanceImage(file, mode, packshotSubject);
 
       results.push({
         original_url,
@@ -442,7 +543,10 @@ export const enhanceImageBatch = async (
 export const enhanceImageBatchParallel = async (
   files: File[],
   mode: 'general' | 'shoe' | 'clothing' | 'packshot',
-  onProgress?: (current: number, total: number, currentFile: string) => void
+  onProgress?: (current: number, total: number, currentFile: string) => void,
+  leatherMode: boolean = false,
+  packshotImageModel: string = 'gemini-3-pro-image-preview',
+  packshotSubject?: string
 ): Promise<Array<{ original_url: string; processed_url: string; filename: string }>> => {
   try {
     // Validate inputs
@@ -450,15 +554,22 @@ export const enhanceImageBatchParallel = async (
       throw new Error('No files provided');
     }
 
-    const model = 'gemini-2.5-flash-image';
-    const prompt = ENHANCEMENT_PROMPTS[mode];
+    // Use packshotImageModel for packshot; non-packshot enhancement must also stay
+    // on production image models.
+    const model = mode === 'packshot' ? packshotImageModel : 'gemini-3.1-flash-image-preview';
+    const basePrompt = getModePrompt(mode, packshotSubject);
+    const prompt = getEnhancedPrompt(basePrompt, leatherMode);
 
-    console.log(`Preparing ${files.length} parallel requests with 3 API keys...`);
+    if (leatherMode) {
+      console.log('Leather mode enabled - adding leather enhancement to prompt');
+    }
+
+    console.log(`Preparing ${files.length} parallel requests with 3 API keys using ${model}...`);
 
     // Compress ALL files first
     console.log('Compressing all images before batch processing...');
     const compressedFiles = await Promise.all(
-      files.map(file => resizeAndCompressImage(file, 1920, 0.85))
+      files.map(file => resizeAndCompressImage(file, 1920, 1.0))
     );
 
     // Convert ALL compressed files to base64
@@ -466,7 +577,7 @@ export const enhanceImageBatchParallel = async (
       compressedFiles.map(file => fileToBase64(file))
     );
 
-    // Build batch requests
+    // Build batch requests with 2K resolution for packshot
     const batchRequests: BatchRequest[] = files.map((file, i) => ({
       model,
       contents: {
@@ -484,6 +595,11 @@ export const enhanceImageBatchParallel = async (
       },
       config: {
         responseModalities: ['IMAGE'],
+        ...(mode === 'packshot' && {
+          imageConfig: {
+            imageSize: '2K',
+          },
+        }),
       },
     }));
 
@@ -518,8 +634,9 @@ export const enhanceImageBatchParallel = async (
         if (candidates && candidates[0]?.content?.parts) {
           for (const part of candidates[0].content.parts) {
             if (part.inlineData && part.inlineData.data) {
-              // Convert base64 to data URL
-              const processed_url = `data:image/png;base64,${part.inlineData.data}`;
+              // Convert base64 to data URL - use actual mimeType from Gemini
+              const mimeType = part.inlineData.mimeType || 'image/png';
+              const processed_url = `data:${mimeType};base64,${part.inlineData.data}`;
 
               results.push({
                 original_url,
@@ -575,7 +692,10 @@ export const enhanceImageBatchParallel = async (
 export const enhanceImageBatchParallelChunked = async (
   files: File[],
   mode: 'general' | 'shoe' | 'clothing' | 'packshot',
-  onProgress?: (current: number, total: number, currentFile: string) => void
+  onProgress?: (current: number, total: number, currentFile: string) => void,
+  leatherMode: boolean = false,
+  packshotImageModel: string = 'gemini-3-pro-image-preview',
+  packshotSubject?: string
 ): Promise<Array<{ original_url: string; processed_url: string; filename: string }>> => {
   const BATCH_SIZE = 10; // Backend limit
   const allResults: Array<{ original_url: string; processed_url: string; filename: string }> = [];
@@ -596,10 +716,221 @@ export const enhanceImageBatchParallelChunked = async (
         if (onProgress) {
           onProgress(overallCurrent, files.length, filename);
         }
-      }
+      },
+      leatherMode,
+      packshotImageModel,
+      packshotSubject
     );
 
     allResults.push(...chunkResults);
+  }
+
+  return allResults;
+};
+
+/**
+ * Create 3 professional packshot variations from a single source image
+ * Uses PACKSHOT_CREATE_PROMPTS to generate different styles
+ */
+export const createPackshotVariations = async (
+  file: File,
+  onProgress?: (current: number, total: number, styleName: string) => void
+): Promise<Array<{
+  original_url: string;
+  processed_url: string;
+  filename: string;
+  style: PackshotStyleKey;
+  styleName: string;
+}>> => {
+  try {
+    // Validate file type
+    if (!file.type.startsWith('image/')) {
+      throw new Error(`Invalid file type: ${file.type}. Expected an image file.`);
+    }
+
+    // Use typed style definitions from constants
+    const styles = PACKSHOT_STYLES;
+
+    // Use gemini-3-pro-image-preview for best quality packshot generation
+    const model = 'gemini-3-pro-image-preview';
+
+    console.log('Creating 3 packshot variations from source image...');
+
+    // Compress source image
+    console.log('Compressing source image...');
+    const compressedFile = await resizeAndCompressImage(file, 1920, 1.0);
+    const base64Data = await fileToBase64(compressedFile);
+
+    // Create original URL
+    const original_url = URL.createObjectURL(file);
+
+    // Build batch requests for all 3 styles
+    const batchRequests: BatchRequest[] = styles.map(style => ({
+      model,
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: file.type,
+              data: base64Data,
+            },
+          },
+          {
+            text: PACKSHOT_CREATE_PROMPTS[style.key],
+          },
+        ],
+      },
+      config: {
+        responseModalities: ['IMAGE'],
+        imageConfig: {
+          imageSize: '2K',
+        },
+      },
+    }));
+
+    // Call batch API for parallel generation
+    const startTime = Date.now();
+    const batchResponse = await generateContentBatch(batchRequests);
+    const endTime = Date.now();
+
+    console.log(`Packshot creation completed in ${((endTime - startTime) / 1000).toFixed(1)}s`);
+
+    // Process results
+    const results: Array<{
+      original_url: string;
+      processed_url: string;
+      filename: string;
+      style: string;
+      styleName: string;
+    }> = [];
+
+    const baseName = file.name.replace(/\.[^.]+$/, '');
+
+    for (let i = 0; i < batchResponse.results.length; i++) {
+      const result = batchResponse.results[i];
+      const style = styles[i];
+
+      // Report progress
+      if (onProgress) {
+        onProgress(i + 1, 3, style.name);
+      }
+
+      if (result.status === 'success' && result.data) {
+        const candidates = result.data.candidates;
+        let imageFound = false;
+
+        if (candidates && candidates[0]?.content?.parts) {
+          for (const part of candidates[0].content.parts) {
+            if (part.inlineData && part.inlineData.data) {
+              // Use actual mimeType from Gemini response
+              const mimeType = part.inlineData.mimeType || 'image/png';
+              const processed_url = `data:${mimeType};base64,${part.inlineData.data}`;
+              // Determine file extension from mimeType
+              const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : 'png';
+
+              results.push({
+                original_url,
+                processed_url,
+                filename: `${baseName}_${style.key}.${ext}`,
+                style: style.key,
+                styleName: style.name,
+              });
+
+              imageFound = true;
+              break;
+            }
+          }
+        }
+
+        if (!imageFound) {
+          console.error(`No image generated for ${style.name} style`);
+          results.push({
+            original_url,
+            processed_url: original_url,
+            filename: `${baseName}_${style.key}.png`,
+            style: style.key,
+            styleName: style.name,
+          });
+        }
+      } else {
+        console.error(`Failed to create ${style.name} packshot:`, result.error);
+        results.push({
+          original_url,
+          processed_url: original_url,
+          filename: `${baseName}_${style.key}.png`,
+          style: style.key,
+          styleName: style.name,
+        });
+      }
+    }
+
+    return results;
+
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+    console.error('Packshot creation failed:', errorMessage);
+
+    // Return fallback results with originals for graceful degradation
+    const original_url = URL.createObjectURL(file);
+    const baseName = file.name.replace(/\.[^.]+$/, '');
+
+    return PACKSHOT_STYLES.map(style => ({
+      original_url,
+      processed_url: original_url, // Fallback to original
+      filename: `${baseName}_${style.key}.png`,
+      style: style.key,
+      styleName: style.name,
+    }));
+  }
+};
+
+/**
+ * Create packshot variations for multiple files
+ * Each file generates 3 packshot styles
+ */
+export const createPackshotVariationsBatch = async (
+  files: File[],
+  onProgress?: (current: number, total: number, detail: string) => void
+): Promise<Array<{
+  original_url: string;
+  processed_url: string;
+  filename: string;
+  style: PackshotStyleKey;
+  styleName: string;
+}>> => {
+  const allResults: Array<{
+    original_url: string;
+    processed_url: string;
+    filename: string;
+    style: PackshotStyleKey;
+    styleName: string;
+  }> = [];
+
+  const totalImages = files.length * 3; // 3 styles per file
+  let processedCount = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+
+    console.log(`Processing file ${i + 1}/${files.length}: ${file.name}`);
+
+    const fileResults = await createPackshotVariations(
+      file,
+      (current, total, styleName) => {
+        processedCount++;
+        if (onProgress) {
+          onProgress(processedCount, totalImages, `${file.name} - ${styleName}`);
+        }
+      }
+    );
+
+    allResults.push(...fileResults);
+
+    // Add delay between files to avoid rate limiting (consistent with other batch functions)
+    if (i < files.length - 1) {
+      console.log('Waiting 2s before next file to avoid rate limit...');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
   }
 
   return allResults;

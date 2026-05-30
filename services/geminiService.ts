@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
 */
 import { generateContentViaProxy } from "./geminiProxyService";
-import { Asset, PlacedLayer } from "../types";
+import { Asset, PlacedLayer } from "../core/types";
 
 /**
  * Helper to strip the data URL prefix (e.g. "data:image/png;base64,")

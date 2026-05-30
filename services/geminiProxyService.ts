@@ -13,6 +13,14 @@
 const API_BASE_URL = '/api/gemini';
 
 /**
+ * Get the Mockup API key used to authenticate against the Laravel backend.
+ * Matches the pattern used by productSearchService / uploadService / evaluateService.
+ */
+function getApiKey(): string {
+  return localStorage.getItem('mockup_api_key') || 'rf_mockup_361a27352e8e4e109af5f93c';
+}
+
+/**
  * Interface matching Gemini API response
  */
 interface GeminiResponse {
@@ -20,6 +28,7 @@ interface GeminiResponse {
     content?: {
       parts?: Array<{
         text?: string;
+        thought?: boolean;
         inlineData?: {
           data: string;
           mimeType: string;
@@ -28,6 +37,31 @@ interface GeminiResponse {
     };
   }>;
 }
+
+/**
+ * Extract the actual text response from Gemini, skipping thinking parts.
+ * When thinkingConfig is enabled, Gemini returns thinking parts (thought: true)
+ * before the actual JSON response. This helper finds the right part.
+ */
+export const extractTextFromResponse = (response: GeminiResponse): string | null => {
+  const candidates = response.candidates;
+  if (!candidates || !candidates[0]?.content?.parts) return null;
+
+  // First pass: look for non-thinking text parts (the actual response)
+  for (const part of candidates[0].content.parts) {
+    if (part.text && !part.thought) {
+      return part.text;
+    }
+  }
+
+  // Fallback: try the last text part (sometimes thought flag is missing)
+  const textParts = candidates[0].content.parts.filter(p => p.text);
+  if (textParts.length > 0) {
+    return textParts[textParts.length - 1].text!;
+  }
+
+  return null;
+};
 
 /**
  * Generate content using Gemini API via PHP proxy
@@ -51,7 +85,15 @@ export const generateContentViaProxy = async (params: {
     responseMimeType?: string;
     responseModalities?: string[];
     generationConfig?: Record<string, any>;
+    imageConfig?: {
+      aspectRatio?: string;
+      imageSize?: string;
+    };
   };
+  tools?: Array<{
+    googleSearch?: Record<string, never>;
+    [key: string]: any;
+  }>;
 }): Promise<GeminiResponse> => {
   try {
     const response = await fetch(`${API_BASE_URL}/generate`, {
@@ -59,11 +101,13 @@ export const generateContentViaProxy = async (params: {
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
+        'X-Mockup-Api-Key': getApiKey(),
       },
       body: JSON.stringify({
         model: params.model,
         contents: params.contents,
         config: params.config || {},
+        ...(params.tools && { tools: params.tools }),
       }),
     });
 
@@ -106,6 +150,10 @@ export interface BatchRequest {
     responseMimeType?: string;
     responseModalities?: string[];
     generationConfig?: Record<string, any>;
+    imageConfig?: {
+      aspectRatio?: string;
+      imageSize?: string;
+    };
   };
 }
 
@@ -144,6 +192,7 @@ export const generateContentBatch = async (
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
+        'X-Mockup-Api-Key': getApiKey(),
       },
       body: JSON.stringify({
         requests: requests,
@@ -177,6 +226,7 @@ export const checkApiKey = async (): Promise<{ configured: boolean; valid: boole
       method: 'GET',
       headers: {
         'Accept': 'application/json',
+        'X-Mockup-Api-Key': getApiKey(),
       },
     });
 

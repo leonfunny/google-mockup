@@ -29,7 +29,7 @@ export interface GeneratedMockup {
   productId?: string;
 }
 
-export type AppView = 'dashboard' | 'assets' | 'studio' | 'gallery' | 'try-on' | 'retouch';
+export type AppView = 'dashboard' | 'assets' | 'studio' | 'gallery' | 'try-on' | 'retouch' | 'auto-retouch' | 'banner';
 
 export interface LoadingState {
   isGenerating: boolean;
@@ -43,6 +43,12 @@ export interface ProcessedResult {
   mode: 'general' | 'shoe' | 'clothing' | 'packshot';
   filename: string;
   timestamp: string;
+  score?: number;
+  score_reason?: string;
+  score_recommendation?: 'keep' | 'regenerate';
+  evaluation_log_id?: number;
+  gemma_score?: number;
+  gemma_recommendation?: 'keep' | 'regenerate';
 }
 
 export interface PicturePrompt {
@@ -58,8 +64,14 @@ export interface ModelPictureResult {
   image_url: string;
   created_at: string;
   isEditable: boolean;
-  error?: string; // Error message if generation failed
-  original_filename?: string; // Original uploaded filename for download naming
+  error?: string;
+  original_filename?: string;
+  score?: number;
+  score_reason?: string;
+  score_recommendation?: 'keep' | 'regenerate';
+  evaluation_log_id?: number;
+  gemma_score?: number;
+  gemma_recommendation?: 'keep' | 'regenerate';
 }
 
 export interface ModelPictureJob {
@@ -75,3 +87,6 @@ export interface ModelPictureJob {
   results?: ModelPictureResult[];
   error?: string;
 }
+
+// Re-export mode types
+export * from './mode';

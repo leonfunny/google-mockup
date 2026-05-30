@@ -1,0 +1,184 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║           MODULAR ARCHITECTURE - GOOGLE MOCKUP APP (2025-11-25)             ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+📁 google-mockup-app/
+│
+├── 🏗️  core/                          # Core Infrastructure (239 lines)
+│   ├── api/                           # API services (future: gemini proxy)
+│   ├── types/
+│   │   ├── index.ts                   # Original types (80 lines)
+│   │   └── mode.ts                    # Mode interface contract (106 lines)
+│   └── hooks/
+│       └── useApiKey.ts               # API key management (53 lines)
+│
+├── 🎛️  modules/                        # Independent Modes (1,079 lines)
+│   │
+│   ├── registry.ts                    # ModeRegistry singleton (72 lines)
+│   ├── index.ts                       # Module loader/initializer (39 lines)
+│   │
+│   ├── 💎 general/                    # $0.04/image (109 lines)
+│   │   └── index.tsx                  # General enhancement
+│   │
+│   ├── 👟 shoe/                       # $0.06/image (105 lines)
+│   │   └── index.tsx                  # Shoe retouch
+│   │
+│   ├── 👕 clothing/                   # $0.08/image (105 lines)
+│   │   └── index.tsx                  # Clothing enhancement
+│   │
+│   ├── 📦 packshot/                   # $0.10/image (105 lines)
+│   │   └── index.tsx                  # Luxury packshot
+│   │
+│   ├── 📸 quick-model/                # $0.51/product (131 lines)
+│   │   └── index.tsx                  # Packshot + 1 model
+│   │
+│   ├── 🎬 dynamic-model/              # $0.51/product (131 lines)
+│   │   └── index.tsx                  # Packshot + 2 models
+│   │
+│   └── 🔺 allegro/                    # $0.13-0.37 (182 lines)
+│       └── index.tsx                  # E-commerce composite (1-3 images)
+│
+├── 🎨 shared/                         # Shared Resources (future)
+│   ├── components/                    # Reusable UI components
+│   ├── utils/                         # Helper functions
+│   └── constants/                     # App-wide constants
+│
+├── 🚀 services/                       # External Services (existing)
+│   ├── geminiProxyService.ts          # Gemini API proxy
+│   ├── retouchService.ts              # Image enhancement (1100 lines)
+│   ├── modelPictureService.ts         # Model generation
+│   └── geminiService.ts               # Gemini utilities
+│
+├── 🧩 components/                     # UI Components (existing)
+│   ├── Button.tsx
+│   ├── FileUploader.tsx
+│   └── ApiKeyDialog.tsx
+│
+├── 📱 App.tsx                         # Main App (2660 lines) ⚠️  TO REFACTOR
+│
+└── 📄 Documentation
+    ├── REFACTOR_SUMMARY.md            # This refactoring summary (319 lines)
+    └── ARCHITECTURE.txt               # This file
+
+═══════════════════════════════════════════════════════════════════════════════
+
+🎯 MODULAR ARCHITECTURE BENEFITS
+
+✅ Independent Modules
+   • Each mode is self-contained
+   • No cross-dependencies
+   • Easy to add/remove modes
+
+✅ Standard Interface (Mode)
+   interface Mode {
+     config: ModeConfig;              // Metadata
+     renderUI: (props) => ReactElement;      // UI component
+     processFiles: (files, progress, options) => Promise<Result[]>;
+     estimateCost: (count, options) => number;
+     estimateTime: (count, options) => number;
+   }
+
+✅ Registry Pattern
+   • Central mode registration
+   • Query available modes
+   • Dynamic loading support
+
+✅ Type Safety
+   • Full TypeScript coverage
+   • Compile-time checks
+   • IntelliSense support
+
+✅ Testing
+   • Isolated unit tests
+   • Mock dependencies
+   • Integration tests
+
+═══════════════════════════════════════════════════════════════════════════════
+
+📊 CODE METRICS
+
+Component                Lines    Description
+─────────────────────────────────────────────────────────────────────────
+Core Infrastructure       239     Types + Hooks + API
+Module Registry          111     Registry pattern + Loader
+7 Mode Modules           968     Average 138 lines/module
+─────────────────────────────────────────────────────────────────────────
+Total Modular Code     1,318     Clean, organized, testable
+App.tsx (monolithic)   2,660     ⚠️  Needs refactoring (Phase 4)
+
+═══════════════════════════════════════════════════════════════════════════════
+
+🔄 DATA FLOW
+
+1. User selects mode in App.tsx
+   └─> App queries modeRegistry.get(modeId)
+
+2. App renders selected mode UI
+   └─> mode.renderUI(props)
+
+3. User uploads files and clicks process
+   └─> mode.processFiles(files, onProgress, options)
+
+4. Mode calls appropriate service functions
+   └─> retouchService / modelPictureService / etc.
+
+5. Results returned to App for display
+   └─> ProcessingResult[] with URLs
+
+═══════════════════════════════════════════════════════════════════════════════
+
+📝 MODE COMPARISON
+
+Mode            Cost      Time    Complexity   Service Used
+──────────────────────────────────────────────────────────────────────────
+General         $0.04     ~8s     Simple       enhanceImageBatchParallelChunked
+Shoe            $0.06     ~8s     Simple       enhanceImageBatchParallelChunked
+Clothing        $0.08     ~8s     Simple       enhanceImageBatchParallelChunked
+Packshot        $0.10    ~10s     Simple       enhanceImageBatchParallelChunked
+Quick Model     $0.51    ~45s     Complex      createPictureModelCompleteParallel
+Dynamic Model   $0.51    ~45s     Complex      createPictureModelCompleteParallel
+ALLgro         Variable  ~35s     Complex      createAllegroImagesParallel
+                                  + Options    (output count: 1-3)
+
+═══════════════════════════════════════════════════════════════════════════════
+
+🎨 COLOR THEMES
+
+Mode              Color       Tailwind Class
+─────────────────────────────────────────────────────
+General           Blue        blue-600
+Shoe              Purple      purple-600
+Clothing          Pink        pink-600
+Packshot          Amber       amber-600
+Quick Model       Cyan        cyan-600
+Dynamic Model     Violet      violet-600
+ALLgro            Emerald     emerald-600
+
+═══════════════════════════════════════════════════════════════════════════════
+
+✅ BUILD STATUS
+
+npm run build
+  ✓ 1691 modules transformed
+  ✓ dist/assets/index-DPaT1dQ1.js  334.02 kB │ gzip: 98.76 kB
+  ✓ built in ~2s
+
+No TypeScript errors. All imports resolved.
+
+═══════════════════════════════════════════════════════════════════════════════
+
+🚀 NEXT: PHASE 4 - Refactor App.tsx
+
+Current: 2660 lines (monolithic)
+Target:  ~500 lines (orchestrator)
+
+Approach:
+  1. Import initializeModes() and call at startup
+  2. Replace mode selection with modeRegistry.getAll()
+  3. Remove mode-specific UI code
+  4. Use mode.renderUI() for dynamic rendering
+  5. Replace processing logic with mode.processFiles()
+  6. Clean up redundant state
+  7. Keep only: layout, routing, results display
+
+═══════════════════════════════════════════════════════════════════════════════
